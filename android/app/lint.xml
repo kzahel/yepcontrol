@@ -7,4 +7,7 @@
     <issue id="TrustAllX509TrustManager">
         <ignore regexp=".*libadb-android-3[.]1[.]1.*classes[.]jar" />
     </issue>
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/main/res/mipmap-anydpi-v26" />
+    </issue>
 </lint>

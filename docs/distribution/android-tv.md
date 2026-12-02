@@ -64,7 +64,7 @@ See [Android's Wireless debugging prerequisites](https://developer.android.com/t
 ## Play Console owner steps
 
 Documentation checked 2026-11-19. Use the existing app and signing identity.
-The TV release candidate is 0.13.0/code 15. Use the existing signing and
+The TV release candidate is 0.13.1/code 16. Use the existing signing and
 internal-test process.
 See [Android signing and internal delivery](android-beta.md).
 
@@ -145,6 +145,15 @@ TV opt-in. Submission activity records **In review** at 22:53 CET. The
 automated quick checks finished, and Publishing overview confirmed **Your
 changes are now in review** at 23:01 CET. Managed publishing is off. Google
 approval and public TV discovery are pending.
+
+## TV launcher correction — 2026-12-02
+
+Play rejected the code-15 update under the TV launcher artwork guideline.
+The reviewer screenshot showed slivers around the circular launcher icon;
+Play Console confirmed the previous production version remained available.
+Code 16 gives the TV alias an opaque adaptive background, an inset foreground,
+and a 512 × 512 xhdpi raster alternative. The existing packaged 320 × 180
+banner and both store listing assets are unchanged. See [artwork](../../artwork/README.md).
 
 ## Qualification
 

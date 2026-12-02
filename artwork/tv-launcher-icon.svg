@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72">
+  <title>YepControl TV launcher fallback</title>
+  <circle cx="54" cy="54" r="36" fill="#16a34a"/>
+  <g transform="translate(54 54) scale(.84) translate(-54 -54)" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="35" y="23" width="38" height="62" rx="7" stroke-width="3.2"/>
+    <path d="M48 29h12M45 45l8 10 13-14M53 55v17" stroke-width="4.8"/>
+  </g>
+</svg>
