@@ -73,6 +73,15 @@ data class ControlCommand(
                     require(input.remaining() == 1)
                     values.add(input.get().toInt().also { require(it in 1..11) })
                 }
+                31 -> {
+                    require(input.remaining() == 3)
+                    val action = input.get().toInt() and 0xff
+                    require(action in 1..3)
+                    val port = input.short.toInt() and 0xffff
+                    require(port in 1024..65535)
+                    values.add(action)
+                    values.add(port)
+                }
                 7, 8, 13, 19 -> {
                     require(
                         input.remaining() <=
@@ -128,7 +137,8 @@ data class ControlCommand(
             kind: Int,
             payload: ByteArray,
         ): ByteArray {
-            require(id in 1..0xffffffffL && kind in 1..7 && payload.size <= 1048564)
+            require(id in 1..0xffffffffL && kind in 1..8 && payload.size <= 1048564)
+            if (kind == 8) require(payload.size <= 1012)
             return ByteBuffer
                 .allocate(12 + payload.size)
                 .putInt(0x41525031)

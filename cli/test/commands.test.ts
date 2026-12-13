@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { parseCommand } from "../src/commands.js";
+import { parseCommand, requireCapability } from "../src/commands.js";
 
 it("refuses out-of-scope operations and malformed input before dispatch", () => {
   for (const v of [
@@ -18,8 +18,7 @@ it("refuses out-of-scope operations and malformed input before dispatch", () => 
   });
 });
 
-it("gates semantic commands before sending to a legacy public host", async () => {
-  const { requireCapability } = await import("../src/commands.js");
+it("gates semantic commands before sending to a legacy public host", () => {
   const snapshot = parseCommand({ op: "snapshot" });
   expect(() => requireCapability(snapshot, {})).toThrow("Update YepControl");
   expect(requireCapability(snapshot, { a11y: 1 })).toEqual(snapshot);
@@ -28,8 +27,7 @@ it("gates semantic commands before sending to a legacy public host", async () =>
   });
 });
 
-it("requires the new capability only for extended observation and large references", async () => {
-  const { requireCapability } = await import("../src/commands.js");
+it("requires the new capability only for extended observation and large references", () => {
   for (const request of [
     { op: "snapshot", maxNodes: 1024 },
     { op: "query", selector: { name: "Next" } },
@@ -47,4 +45,25 @@ it("requires the new capability only for extended observation and large referenc
   expect(() =>
     parseCommand({ op: "query", selector: { text: "Next" }, anything: 1 }),
   ).toThrow();
+});
+
+it("accepts only the typed TCP ADB actions and optional bounded integer port", () => {
+  for (const request of [
+    { op: "tcpAdb", action: "status" },
+    { op: "tcpAdb", action: "arm", port: 1024 },
+    { op: "tcpAdb", action: "disarm", port: 65535 },
+  ])
+    expect(parseCommand(request)).toEqual(request);
+  for (const request of [
+    { op: "tcpAdb" },
+    { op: "tcpAdb", action: "shell" },
+    { op: "tcpAdb", action: ["arm"] },
+    { op: "tcpAdb", action: "arm", port: null },
+    { op: "tcpAdb", action: "arm", port: "5555" },
+    { op: "tcpAdb", action: "arm", port: 1023 },
+    { op: "tcpAdb", action: "arm", port: 5555.5 },
+    { op: "tcpAdb", action: "arm", port: 65536 },
+    { op: "tcpAdb", action: "arm", host: "example.test" },
+  ])
+    expect(() => parseCommand(request)).toThrow();
 });

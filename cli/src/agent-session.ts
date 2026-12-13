@@ -4,7 +4,7 @@ import { parseCommand, requireCapability } from "./commands.js";
 import { MediaCliError, mediaFailure } from "./media-errors.js";
 import type { MediaJobs } from "./media-jobs.js";
 import { agentMediaRequest } from "./media-requests.js";
-import { serializeReply } from "./output.js";
+import { replyOk, serializeReply } from "./output.js";
 
 /** Ordinary actions remain ordered; local receive/Stop can bypass a pending ordinary reply. */
 export class AgentSession {
@@ -125,7 +125,7 @@ export class AgentSession {
               requireCapability(parseCommand(operation), this.state),
             );
             reply = serializeReply(result);
-            ok = result.kind !== "result" || result.code === 0;
+            ok = replyOk(result);
           }
           await this.send({ id, ok, reply });
         } catch (error) {

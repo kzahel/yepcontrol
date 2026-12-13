@@ -34,6 +34,16 @@ export const remoteKeys = [
   "fast-forward",
 ] as const;
 export type RemoteKey = (typeof remoteKeys)[number];
+const tcpAdbActions = ["status", "arm", "disarm"] as const;
+
+function validTcpAdbPort(port: unknown): port is number {
+  return (
+    typeof port === "number" &&
+    Number.isInteger(port) &&
+    port >= 1024 &&
+    port <= 65535
+  );
+}
 
 export type Command =
   | {
@@ -68,6 +78,7 @@ export type Command =
     }
   | { op: "navigation"; action: "back" | "home" | "recents" }
   | { op: "key"; key: RemoteKey }
+  | { op: "tcpAdb"; action: (typeof tcpAdbActions)[number]; port?: number }
   | { op: "text"; text: string }
   | { op: "launch"; packageName: string }
   | { op: "touch"; batch: TouchBatch }
@@ -114,6 +125,7 @@ const operations = [
   "snapshotOptions",
   "query",
   "key",
+  "tcpAdb",
 ] as const;
 export const MAX_COMMAND = 32784;
 export function encodeCommand(
@@ -261,6 +273,16 @@ export function encodeCommand(
       tail = new Uint8Array([key]);
       break;
     }
+    case "tcpAdb": {
+      const action = tcpAdbActions.indexOf(command.action) + 1;
+      const port = command.port === undefined ? 5555 : command.port;
+      if (!action) throw new Error("Invalid TCP ADB action");
+      if (!validTcpAdbPort(port)) throw new Error("Invalid TCP ADB port");
+      tail = new Uint8Array(3);
+      tail[0] = action;
+      new DataView(tail.buffer).setUint16(1, port);
+      break;
+    }
     case "directOffer":
       tail = new TextEncoder().encode(command.sdp);
       if (!command.sdp.startsWith("v=0\r\n") || tail.length > 32768)
@@ -331,6 +353,41 @@ export type VideoState = {
     | "disconnected"
     | "permission";
 };
+type TcpAdbState = {
+  allowed: boolean;
+  armed: boolean;
+  autoArm: boolean;
+  port: number;
+};
+function validTcpAdbState(value: unknown): value is TcpAdbState {
+  if (!value || typeof value !== "object") return false;
+  const { allowed, armed, autoArm, port } = value as Partial<TcpAdbState>;
+  return (
+    typeof allowed === "boolean" &&
+    typeof armed === "boolean" &&
+    typeof autoArm === "boolean" &&
+    validTcpAdbPort(port)
+  );
+}
+export const tcpAdbReasons = [
+  "ok",
+  "disabled",
+  "not_paired",
+  "wifi_required",
+  "busy",
+  "locked",
+  "failed",
+  "unsupported",
+] as const;
+export type TcpAdbReason = (typeof tcpAdbReasons)[number];
+export type TcpAdbReply = TcpAdbState & {
+  id: number;
+  kind: "tcpAdb";
+  ok: boolean;
+  paired: boolean;
+  state: string;
+  reason: TcpAdbReason;
+};
 export type ControlState = {
   type: "state";
   v: 1;
@@ -357,9 +414,12 @@ export type ControlState = {
   advancedControl?: { paired: boolean; running: boolean; ready: boolean };
   /** Absent on released hosts until the media implementation is available. */
   media?: MediaState;
+  /** Absent on hosts without remote TCP ADB control. */
+  tcpAdb?: TcpAdbState;
 };
 export type AppEntry = { name: string; packageName: string };
 export type Reply = { id: number } & (
+  | TcpAdbReply
   | { kind: "snapshot"; snapshot: UiSnapshot }
   | { kind: "apps"; apps: AppEntry[] }
   | { kind: "directAnswer"; sdp: string }
@@ -432,6 +492,8 @@ export function decodeReply(data: Uint8Array<ArrayBuffer>): Reply {
         throw new Error("Invalid remote keys");
       state.device = parseDevice(state.device);
       if (state.media !== undefined) state.media = parseMediaState(state.media);
+      if (state.tcpAdb !== undefined && !validTcpAdbState(state.tcpAdb))
+        throw new Error("Invalid TCP ADB state");
       if (state.video !== undefined) {
         const video = state.video;
         if (
@@ -479,6 +541,35 @@ export function decodeReply(data: Uint8Array<ArrayBuffer>): Reply {
           throw new Error("Invalid unlock state");
       }
       return { id, kind: "state", state };
+    }
+    case 8: {
+      if (data.length > 1024) throw new Error("Invalid TCP ADB reply");
+      const reply = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(data.slice(12)),
+      ) as Omit<TcpAdbReply, "id" | "kind"> | null;
+      if (
+        !validTcpAdbState(reply) ||
+        typeof reply.ok !== "boolean" ||
+        typeof reply.paired !== "boolean" ||
+        typeof reply.state !== "string" ||
+        reply.state.length > 160 ||
+        !tcpAdbReasons.includes(reply.reason)
+      )
+        throw new Error("Invalid TCP ADB reply");
+      const { ok, armed, port, allowed, paired, autoArm, state, reason } =
+        reply;
+      return {
+        id,
+        kind: "tcpAdb",
+        ok,
+        armed,
+        port,
+        allowed,
+        paired,
+        autoArm,
+        state,
+        reason,
+      };
     }
     case 7: {
       if (data.length > 524288) throw new Error("UI snapshot too large");

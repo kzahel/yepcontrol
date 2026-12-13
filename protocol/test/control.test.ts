@@ -1,16 +1,104 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { type Command, decodeReply, encodeCommand } from "../src/control.js";
+import {
+  type Command,
+  decodeReply,
+  encodeCommand,
+  remoteKeys,
+  tcpAdbReasons,
+} from "../src/control.js";
 
 const vectors = JSON.parse(
   readFileSync(new URL("../vectors/control-v1.json", import.meta.url), "utf8"),
-) as { id: number; command: Command; hex: string }[];
+) as {
+  id: number;
+  command: Command;
+  hex: string;
+  reply?: { payload: string; hex: string };
+}[];
+
+function jsonRecord(kind: number, json: string) {
+  const payload = new TextEncoder().encode(json);
+  const bytes = new Uint8Array(12 + payload.length);
+  bytes.set([65, 82, 80, 49, kind, 0, 0, 0]);
+  new DataView(bytes.buffer).setUint32(8, 1);
+  bytes.set(payload, 12);
+  return bytes;
+}
+
 describe("control boundary", () => {
-  it("matches shared Kotlin command vectors", () => {
-    for (const v of vectors)
+  it("matches shared Kotlin control vectors", () => {
+    for (const v of vectors) {
       expect(Buffer.from(encodeCommand(v.id, v.command)).toString("hex")).toBe(
         v.hex,
       );
+      if (v.reply)
+        expect(
+          decodeReply(new Uint8Array(Buffer.from(v.reply.hex, "hex"))),
+        ).toEqual({
+          ...JSON.parse(v.reply.payload),
+          id: v.id,
+          kind: "tcpAdb",
+        });
+    }
+  });
+  it("rejects invalid TCP ADB actions and ports at the encoder", () => {
+    expect(() =>
+      encodeCommand(1, { op: "tcpAdb", action: "connect" as "arm" }),
+    ).toThrow("Invalid TCP ADB action");
+    for (const port of [null, "5555", 1023, 65536, 5555.5, NaN, Infinity])
+      expect(() =>
+        encodeCommand(1, { op: "tcpAdb", action: "arm", port: port as number }),
+      ).toThrow("Invalid TCP ADB port");
+  });
+  it("validates the bounded TCP ADB reply and accepts every reason", () => {
+    const payload = {
+      ok: true,
+      armed: true,
+      allowed: true,
+      paired: true,
+      autoArm: false,
+      port: 65535,
+      state: "x".repeat(160),
+      reason: "ok",
+    };
+    for (const reason of tcpAdbReasons) {
+      const report = { ...payload, ok: reason === "ok", reason };
+      expect(decodeReply(jsonRecord(8, JSON.stringify(report)))).toEqual({
+        id: 1,
+        kind: "tcpAdb",
+        ...report,
+      });
+    }
+    for (const invalid of [
+      null,
+      {},
+      { ...payload, ok: 1 },
+      { ...payload, armed: "true" },
+      { ...payload, allowed: null },
+      { ...payload, paired: 0 },
+      { ...payload, autoArm: undefined },
+      { ...payload, port: "65535" },
+      { ...payload, port: 1023 },
+      { ...payload, port: 65536 },
+      { ...payload, port: 5555.5 },
+      { ...payload, state: 0 },
+      { ...payload, state: "x".repeat(161) },
+      { ...payload, reason: "unknown" },
+    ])
+      expect(() => decodeReply(jsonRecord(8, JSON.stringify(invalid)))).toThrow(
+        "Invalid TCP ADB reply",
+      );
+    const json = JSON.stringify(payload);
+    expect(decodeReply(jsonRecord(8, json.padEnd(1012)))).toMatchObject({
+      kind: "tcpAdb",
+    });
+    expect(() => decodeReply(jsonRecord(8, json.padEnd(1013)))).toThrow(
+      "Invalid TCP ADB reply",
+    );
+    const malformedUtf8 = jsonRecord(8, json);
+    malformedUtf8[malformedUtf8.indexOf(120)] = 255;
+    expect(() => decodeReply(malformedUtf8)).toThrow();
   });
   it("rejects coordinates and durations that would change meaning during integer encoding", () => {
     for (const x of [-1, 1.5, NaN, Infinity, 2 ** 32])
@@ -125,19 +213,19 @@ describe("control boundary", () => {
     }
     expect(() => decodeReply(new Uint8Array(1048577))).toThrow();
   });
-  it("keeps optional advanced readiness within the released state envelope", () => {
+  it("keeps maximal control state with TCP ADB within the released envelope", () => {
     const sensor = {
-      available: true,
-      allowed: true,
-      permission: true,
+      available: false,
+      allowed: false,
+      permission: false,
       stream: 2147483647,
-      phase: "live",
-      reason: "none",
+      phase: "off",
+      reason: "disconnected",
     };
     const state = {
       type: "state",
       v: 1,
-      accessibility: true,
+      accessibility: false,
       locked: false,
       width: 16384,
       height: 16384,
@@ -151,41 +239,44 @@ describe("control boundary", () => {
         sdk: 1000,
         connectionPreparation: 1,
       },
-      videoActive: true,
+      videoActive: false,
       video: {
         v: 1,
-        supported: true,
-        phase: "active",
-        reason: "none",
+        supported: false,
+        phase: "off",
+        reason: "disconnected",
         id: 2147483647,
       },
-      unlockSupported: true,
-      unlockAllowed: true,
-      savedPin: true,
+      unlockSupported: false,
+      unlockAllowed: false,
+      savedPin: false,
       unlockBlocked: false,
       localSettings: false,
       a11y: 1,
+      a11yQuery: 1,
+      remoteKeys,
       media: {
         v: 1,
-        camera: { ...sensor, front: true, rear: true },
+        camera: { ...sensor, front: false, rear: false },
         microphone: sensor,
       },
     };
-    const record = (advancedControl?: unknown) => {
-      const payload = new TextEncoder().encode(
-        JSON.stringify({ ...state, advancedControl }),
-      );
-      const bytes = new Uint8Array(12 + payload.length);
-      bytes.set([65, 82, 80, 49, 1, 0, 0, 0]);
-      new DataView(bytes.buffer).setUint32(8, 1);
-      bytes.set(payload, 12);
-      return bytes;
+    const record = (advancedControl?: unknown, tcpAdb?: unknown) =>
+      jsonRecord(1, JSON.stringify({ ...state, advancedControl, tcpAdb }));
+    const legacy = decodeReply(record());
+    expect(legacy).toMatchObject({ kind: "state" });
+    expect(legacy).not.toHaveProperty("state.tcpAdb");
+    const advancedControl = { paired: false, running: false, ready: false };
+    const tcpAdb = {
+      allowed: false,
+      armed: false,
+      autoArm: false,
+      port: 65535,
     };
-    expect(decodeReply(record())).toMatchObject({ kind: "state" });
-    const ready = { paired: true, running: true, ready: true };
-    expect(record(ready).length).toBeLessThanOrEqual(2048);
-    expect(decodeReply(record(ready))).toMatchObject({
-      state: { advancedControl: ready },
+    const maximal = record(advancedControl, tcpAdb);
+    expect(maximal.length).toBeLessThanOrEqual(2048);
+    expect(decodeReply(maximal)).toMatchObject({
+      state: { advancedControl, tcpAdb },
     });
     for (const invalid of [
       null,
@@ -198,6 +289,20 @@ describe("control boundary", () => {
         "Invalid advanced control state",
       );
     }
+    for (const invalid of [
+      null,
+      [],
+      { ...tcpAdb, allowed: 0 },
+      { ...tcpAdb, armed: "false" },
+      { ...tcpAdb, autoArm: undefined },
+      { ...tcpAdb, port: "5555" },
+      { ...tcpAdb, port: 1023 },
+      { ...tcpAdb, port: 65536 },
+      { ...tcpAdb, port: 1024.5 },
+    ])
+      expect(() => decodeReply(record(advancedControl, invalid))).toThrow(
+        "Invalid TCP ADB state",
+      );
   });
   it("requires a bounded device report in every state", () => {
     const device = {
