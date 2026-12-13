@@ -31,11 +31,25 @@ public final class TcpAdbTileService extends TileService {
     }
     int port = TcpAdbArmer.port(this);
     if (TcpAdbArmer.isLastArmed()) {
+      // Disarming is always safe, including from the lock screen.
       TcpAdbArmer.disarmAsync(this, port);
-    } else {
-      TcpAdbArmer.armAsync(this, port);
+      updateTile();
+      return;
     }
-    updateTile();
+    Runnable armAction =
+        () -> {
+          if (!AdvancedControl.paired(this) || TcpAdbArmer.isBusy()) {
+            updateTile();
+            return;
+          }
+          TcpAdbArmer.armAsync(this, TcpAdbArmer.port(this));
+          updateTile();
+        };
+    if (isLocked()) {
+      unlockAndRun(armAction);
+    } else {
+      armAction.run();
+    }
   }
 
   @SuppressLint("StartActivityAndCollapseDeprecated")

@@ -50,6 +50,9 @@ public final class AdvancedControl {
   public static void forget(Context c) throws Exception {
     synchronized (Store.class) {
       if (Store.running) throw new IllegalStateException("Stop advanced control first");
+      if (TcpAdbArmer.isConfiguredPortOpen(c)) {
+        throw new IllegalStateException("Disarm TCP ADB first");
+      }
       AdbTls.forget();
       Vault.forget(c);
       Store.prefs(c).edit().clear().apply();
@@ -78,5 +81,10 @@ public final class AdvancedControl {
   public static JSONObject tcpAdbCommandBlocking(Context c, int action, int port)
       throws org.json.JSONException {
     return TcpAdbArmer.remoteCommandBlocking(c, action, port).toJson();
+  }
+
+  public static void tcpAdbCommandAsync(
+      Context c, int action, int port, java.util.function.Consumer<TcpAdbResult> callback) {
+    TcpAdbArmer.remoteCommandAsync(c, action, port, callback);
   }
 }

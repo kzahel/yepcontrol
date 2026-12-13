@@ -117,16 +117,16 @@ class MainActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var advancedRevision = ""
 
-    private fun advancedState() =
-        "${AdvancedControl.state()}|${AdvancedControl.paired(
+    private fun advancedState(): String {
+        val tcpAdbText = if (page == "advanced") TcpAdbArmer.statusText(this) else TcpAdbArmer.cachedStatusText()
+        return "${AdvancedControl.state()}|${AdvancedControl.paired(
             this,
         )}|${AdvancedControl.running()}|${AdvancedControl.ready()}|${WakeSupport.notificationsAllowed(
             this,
-        )}|${TcpAdbArmer.statusText(
-            this,
-        )}|${TcpAdbArmer.isLastArmed()}|${TcpAdbArmer.isBusy()}|${TcpAdbArmer.autoArmEnabled(
+        )}|$tcpAdbText|${TcpAdbArmer.isLastArmed()}|${TcpAdbArmer.isBusy()}|${TcpAdbArmer.autoArmEnabled(
             this,
         )}|${TcpAdbArmer.remoteAllowed(this)}"
+    }
 
     private val tcpAdbListener =
         Runnable {

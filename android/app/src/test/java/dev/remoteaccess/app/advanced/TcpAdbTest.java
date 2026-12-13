@@ -138,6 +138,17 @@ public final class TcpAdbTest {
     assertFalse(badPort.ok);
     assertEquals(TcpAdbResult.REASON_UNSUPPORTED, badPort.reason);
 
+    host.portOpen = true;
+    for (int action :
+        new int[] {TcpAdbArmer.ACTION_STATUS, TcpAdbArmer.ACTION_ARM, TcpAdbArmer.ACTION_DISARM}) {
+      TcpAdbResult nonConfigured = controller.remoteCommandBlocking(host, action, 6000);
+      assertFalse(nonConfigured.ok);
+      assertEquals(TcpAdbResult.REASON_UNSUPPORTED, nonConfigured.reason);
+      assertEquals(5555, nonConfigured.port);
+      assertFalse(host.notificationShown);
+      assertEquals(0, host.tcpipCalls);
+    }
+
     TcpAdbResult badAction = controller.remoteCommandBlocking(host, 99, 5555);
     assertFalse(badAction.ok);
     assertEquals(TcpAdbResult.REASON_UNSUPPORTED, badAction.reason);

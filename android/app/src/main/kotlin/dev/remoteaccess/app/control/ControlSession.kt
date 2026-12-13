@@ -163,21 +163,23 @@ internal class ControlSession(
         } else if (command.op == 31) {
             val action = command.values[0]
             val port = command.values[1]
-            HostRuntime.io.execute {
+            AdvancedControl.tcpAdbCommandAsync(context, action, port) { result ->
+                if (action == 2 || action == 3) {
+                    val verb = if (action == 2) "arm" else "disarm"
+                    HostRuntime.io.execute {
+                        HostStore.get(context).record("Remote TCP ADB $verb: ${result.reason}", deviceId)
+                    }
+                }
                 if (!active.get() || !current()) {
                     reply(2, byteArrayOf(8))
-                    return@execute
-                }
-                if (action == 2 || action == 3) {
-                    val label = if (action == 2) "Remote TCP ADB arm requested" else "Remote TCP ADB disarm requested"
-                    HostStore.get(context).record(label, deviceId)
+                    return@tcpAdbCommandAsync
                 }
                 val payload =
                     try {
-                        AdvancedControl.tcpAdbCommandBlocking(context, action, port).toString().toByteArray()
+                        result.toJson().toString().toByteArray()
                     } catch (_: Exception) {
                         reply(2, byteArrayOf(4))
-                        return@execute
+                        return@tcpAdbCommandAsync
                     }
                 reply(8, payload)
             }

@@ -24,8 +24,12 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -38,14 +42,29 @@ public final class TcpAdbArmer {
   public static final int ACTION_ARM = 2;
   public static final int ACTION_DISARM = 3;
 
-  private static final int POLL_ATTEMPTS = 15;
+  private static final int POLL_ATTEMPTS = 12;
   private static final long POLL_INTERVAL_MS = 400L;
+  private static final long ADB_DISCOVERY_TIMEOUT_SECONDS = 7L;
+  private static final long ADB_CONNECT_TIMEOUT_SECONDS = 5L;
+  private static final long ADB_COMMAND_TIMEOUT_MS = 5000L;
 
-  private static final ExecutorService ACTION_EXECUTOR = Executors.newSingleThreadExecutor();
-  private static final ExecutorService PROBE_EXECUTOR = Executors.newSingleThreadExecutor();
+  private static final ExecutorService ACTION_EXECUTOR =
+      Executors.newSingleThreadExecutor(daemonFactory("tcp-adb-action"));
+  private static final ExecutorService PROBE_EXECUTOR =
+      Executors.newSingleThreadExecutor(daemonFactory("tcp-adb-probe"));
+  private static final ScheduledExecutorService WATCHDOG =
+      Executors.newSingleThreadScheduledExecutor(daemonFactory("tcp-adb-watchdog"));
   private static final AtomicBoolean PROBE_BUSY = new AtomicBoolean(false);
   private static final CopyOnWriteArraySet<Runnable> LISTENERS = new CopyOnWriteArraySet<>();
   private static final Controller CONTROLLER = new Controller();
+
+  private static ThreadFactory daemonFactory(String name) {
+    return runnable -> {
+      Thread thread = new Thread(runnable, name);
+      thread.setDaemon(true);
+      return thread;
+    };
+  }
 
   private TcpAdbArmer() {}
 
@@ -353,14 +372,15 @@ public final class TcpAdbArmer {
     }
 
     TcpAdbResult remoteCommandBlocking(Host host, int action, int port) {
-      int targetPort = port == 0 ? host.configuredPort() : port;
-      if (!TcpAdbPrefs.isValidPort(targetPort)) {
+      int configured = host.configuredPort();
+      int targetPort = port == 0 ? configured : port;
+      if (!TcpAdbPrefs.isValidPort(targetPort) || targetPort != configured) {
         return makeResult(
             host,
             false,
             lastArmed,
-            targetPort,
-            "TCP ADB port must be between 1024 and 65535",
+            configured,
+            "Only configured TCP ADB port " + configured + " is supported",
             TcpAdbResult.REASON_UNSUPPORTED);
       }
       if (action == ACTION_STATUS) {
@@ -464,10 +484,18 @@ public final class TcpAdbArmer {
     return TcpAdbPrefs.port(context);
   }
 
+  public static String cachedStatusText() {
+    return CONTROLLER.stateText();
+  }
+
   public static String statusText(Context context) {
     Context app = context.getApplicationContext();
     refreshAsync(app, TcpAdbPrefs.port(app));
     return CONTROLLER.stateText();
+  }
+
+  public static boolean isConfiguredPortOpen(Context context) {
+    return isPortOpen(TcpAdbPrefs.port(context.getApplicationContext()));
   }
 
   public static boolean isLastArmed() {
@@ -510,11 +538,54 @@ public final class TcpAdbArmer {
         new AndroidHost(context.getApplicationContext()), action, port);
   }
 
+  public static void remoteCommandAsync(
+      Context context, int action, int port, Consumer<TcpAdbResult> callback) {
+    Context app = context.getApplicationContext();
+    if (action != ACTION_STATUS && CONTROLLER.isBusy()) {
+      int configured = TcpAdbPrefs.port(app);
+      callback.accept(
+          new TcpAdbResult(
+              false,
+              CONTROLLER.isLastArmed(),
+              configured,
+              TcpAdbPrefs.remoteAllowed(app),
+              AdvancedControl.paired(app),
+              TcpAdbPrefs.autoArm(app),
+              "TCP ADB operation already in progress",
+              TcpAdbResult.REASON_BUSY));
+      return;
+    }
+    ACTION_EXECUTOR.execute(
+        () -> {
+          TcpAdbResult result;
+          try {
+            result = remoteCommandBlocking(app, action, port);
+          } catch (Exception e) {
+            int configured = TcpAdbPrefs.port(app);
+            result =
+                new TcpAdbResult(
+                    false,
+                    CONTROLLER.isLastArmed(),
+                    configured,
+                    TcpAdbPrefs.remoteAllowed(app),
+                    AdvancedControl.paired(app),
+                    TcpAdbPrefs.autoArm(app),
+                    "TCP ADB command failed",
+                    TcpAdbResult.REASON_FAILED);
+          }
+          callback.accept(result);
+        });
+  }
+
   public static void armAsync(Context context, int port) {
     armAsync(context, port, null);
   }
 
   public static void armAsync(Context context, int port, Runnable onComplete) {
+    if (CONTROLLER.isBusy()) {
+      if (onComplete != null) onComplete.run();
+      return;
+    }
     Context app = context.getApplicationContext();
     ACTION_EXECUTOR.execute(
         () -> {
@@ -532,6 +603,10 @@ public final class TcpAdbArmer {
   }
 
   public static void disarmAsync(Context context, int port, Runnable onComplete) {
+    if (CONTROLLER.isBusy()) {
+      if (onComplete != null) onComplete.run();
+      return;
+    }
     Context app = context.getApplicationContext();
     ACTION_EXECUTOR.execute(
         () -> {
@@ -632,21 +707,18 @@ public final class TcpAdbArmer {
       }
       try (LocalDiscovery discovery = new LocalDiscovery(app, "_adb-tls-connect._tcp.");
           Identity adb = Identity.loadPaired(app)) {
-        adb.setTimeout(8, TimeUnit.SECONDS);
-        int tlsPort = discovery.await(12);
+        adb.setTimeout(ADB_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        int tlsPort = discovery.await(ADB_DISCOVERY_TIMEOUT_SECONDS);
         if (!adb.connect("127.0.0.1", tlsPort)) {
           return TcpipOutcome.CONNECT_FAILED;
         }
         if (app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
             != PackageManager.PERMISSION_GRANTED) {
-          try {
-            Broker.shell(
-                adb,
-                "pm grant "
-                    + app.getPackageName()
-                    + " android.permission.WRITE_SECURE_SETTINGS");
-          } catch (Exception ignored) {
-          }
+          sendAdbCommand(
+              adb,
+              "shell:pm grant "
+                  + app.getPackageName()
+                  + " android.permission.WRITE_SECURE_SETTINGS");
         }
         String reply = sendAdbCommand(adb, "tcpip:" + port);
         if (reply != null && reply.toLowerCase(Locale.ROOT).contains("error")) {
@@ -661,8 +733,8 @@ public final class TcpAdbArmer {
       if (!ensureAdbWifiEnabled(app)) return false;
       try (LocalDiscovery discovery = new LocalDiscovery(app, "_adb-tls-connect._tcp.");
           Identity adb = Identity.loadPaired(app)) {
-        adb.setTimeout(8, TimeUnit.SECONDS);
-        int tlsPort = discovery.await(12);
+        adb.setTimeout(ADB_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        int tlsPort = discovery.await(ADB_DISCOVERY_TIMEOUT_SECONDS);
         if (!adb.connect("127.0.0.1", tlsPort)) return false;
         String reply = sendAdbCommand(adb, "usb:");
         return reply == null || !reply.toLowerCase(Locale.ROOT).contains("error");
@@ -676,7 +748,7 @@ public final class TcpAdbArmer {
     @Override
     public boolean sendUsbOverTcp(int port) throws Exception {
       try (Identity adb = Identity.loadPaired(app)) {
-        adb.setTimeout(8, TimeUnit.SECONDS);
+        adb.setTimeout(ADB_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         if (!adb.connect("127.0.0.1", port)) return false;
         String reply = sendAdbCommand(adb, "usb:");
         return reply == null || !reply.toLowerCase(Locale.ROOT).contains("error");
@@ -722,11 +794,22 @@ public final class TcpAdbArmer {
   }
 
   private static String sendAdbCommand(Identity adb, String destination) {
+    ScheduledFuture<?> timeout = null;
     try (AdbStream stream = adb.openStream(destination)) {
+      timeout =
+          WATCHDOG.schedule(
+              () -> {
+                try {
+                  stream.close();
+                } catch (Exception ignored) {
+                }
+              },
+              ADB_COMMAND_TIMEOUT_MS,
+              TimeUnit.MILLISECONDS);
       InputStream in = stream.openInputStream();
       ByteArrayOutputStream out = new ByteArrayOutputStream();
       byte[] buf = new byte[512];
-      long deadline = System.currentTimeMillis() + 5000;
+      long deadline = System.currentTimeMillis() + ADB_COMMAND_TIMEOUT_MS;
       while (System.currentTimeMillis() < deadline) {
         int n = in.read(buf);
         if (n < 0) break;
@@ -738,6 +821,8 @@ public final class TcpAdbArmer {
       // adbd exits and resets the stream immediately when switching transport modes;
       // the caller verifies success by polling the TCP listener directly.
       return "";
+    } finally {
+      if (timeout != null) timeout.cancel(false);
     }
   }
 
