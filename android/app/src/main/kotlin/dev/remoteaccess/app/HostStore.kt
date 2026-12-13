@@ -392,6 +392,10 @@ internal class HostStore private constructor(
                 "Setup restored after restart",
                 "Setup restored after update",
                 "Access stopped on phone",
+                "TCP ADB armed remotely",
+                "TCP ADB arm failed",
+                "TCP ADB disarmed remotely",
+                "TCP ADB disarm failed",
             )
 
         val MIGRATION_1_2 =

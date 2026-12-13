@@ -124,12 +124,11 @@ public final class AdvancedService extends Service {
         state("Connect this device to Wi-Fi");
         return;
       }
-      if (Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0) == 0) {
-        if (checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
-            != PackageManager.PERMISSION_GRANTED) {
-          state("Turn on Wireless debugging in Android settings");
-          return;
-        }
+      boolean hasSecureSettings =
+          checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+              == PackageManager.PERMISSION_GRANTED;
+      if (hasSecureSettings
+          && Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0) == 0) {
         if (enableAttempts < 3) {
           enableAttempts++;
           Settings.Global.putInt(getContentResolver(), "adb_wifi_enabled", 1);
@@ -141,7 +140,17 @@ public final class AdvancedService extends Service {
         activeAdb = adb;
         state("Connecting · approve Android’s dialog if shown");
         adb.setTimeout(8, TimeUnit.SECONDS);
-        if (!adb.connect("127.0.0.1", discovery.await(12))) throw new IllegalStateException();
+        int tlsPort;
+        try {
+          tlsPort = discovery.await(12);
+        } catch (Exception discoveryFailure) {
+          if (!hasSecureSettings) {
+            state("Turn on Wireless debugging in Android settings");
+            return;
+          }
+          throw discoveryFailure;
+        }
+        if (!adb.connect("127.0.0.1", tlsPort)) throw new IllegalStateException();
         if (!Broker.shell(adb, "id -u").equals("2000")) throw new SecurityException();
         if (closed) return;
         if (checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")

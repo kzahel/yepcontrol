@@ -702,35 +702,64 @@ public final class TcpAdbArmer {
 
     @Override
     public TcpipOutcome sendTcpip(int port) throws Exception {
-      if (!ensureAdbWifiEnabled(app)) {
-        return TcpipOutcome.NEED_SETTINGS;
+      boolean hasSecureSettings =
+          app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+              == PackageManager.PERMISSION_GRANTED;
+      maybeEnableAdbWifi(app, hasSecureSettings);
+      for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          Thread.sleep(1200);
+        }
+        try (LocalDiscovery discovery = new LocalDiscovery(app, "_adb-tls-connect._tcp.");
+            Identity adb = Identity.loadPaired(app)) {
+          adb.setTimeout(ADB_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+          int tlsPort;
+          try {
+            tlsPort = discovery.await(ADB_DISCOVERY_TIMEOUT_SECONDS);
+          } catch (InterruptedException e) {
+            throw e;
+          } catch (Exception discoveryFailure) {
+            if (attempt == 0) continue;
+            return hasSecureSettings ? TcpipOutcome.CONNECT_FAILED : TcpipOutcome.NEED_SETTINGS;
+          }
+          boolean connected;
+          try {
+            connected = adb.connect("127.0.0.1", tlsPort);
+          } catch (InterruptedException e) {
+            throw e;
+          } catch (Exception connectFailure) {
+            connected = false;
+          }
+          if (!connected) {
+            // Retry once in case NsdManager briefly returned a stale port right after adbd restart.
+            if (attempt == 0) continue;
+            return TcpipOutcome.CONNECT_FAILED;
+          }
+          if (!hasSecureSettings) {
+            sendAdbCommand(
+                adb,
+                "shell:pm grant "
+                    + app.getPackageName()
+                    + " android.permission.WRITE_SECURE_SETTINGS");
+          }
+          String reply = sendAdbCommand(adb, "tcpip:" + port);
+          if (reply != null && reply.toLowerCase(Locale.ROOT).contains("error")) {
+            return TcpipOutcome.REJECTED;
+          }
+          return TcpipOutcome.SENT;
+        }
       }
-      try (LocalDiscovery discovery = new LocalDiscovery(app, "_adb-tls-connect._tcp.");
-          Identity adb = Identity.loadPaired(app)) {
-        adb.setTimeout(ADB_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        int tlsPort = discovery.await(ADB_DISCOVERY_TIMEOUT_SECONDS);
-        if (!adb.connect("127.0.0.1", tlsPort)) {
-          return TcpipOutcome.CONNECT_FAILED;
-        }
-        if (app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
-            != PackageManager.PERMISSION_GRANTED) {
-          sendAdbCommand(
-              adb,
-              "shell:pm grant "
-                  + app.getPackageName()
-                  + " android.permission.WRITE_SECURE_SETTINGS");
-        }
-        String reply = sendAdbCommand(adb, "tcpip:" + port);
-        if (reply != null && reply.toLowerCase(Locale.ROOT).contains("error")) {
-          return TcpipOutcome.REJECTED;
-        }
-        return TcpipOutcome.SENT;
-      }
+      return TcpipOutcome.CONNECT_FAILED;
     }
 
     @Override
     public boolean sendUsbOverTls() throws Exception {
-      if (!ensureAdbWifiEnabled(app)) return false;
+      // Do not turn adb_wifi_enabled back on just to disarm; fall back to loopback TCP instead.
+      if (app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+              == PackageManager.PERMISSION_GRANTED
+          && Settings.Global.getInt(app.getContentResolver(), "adb_wifi_enabled", 0) == 0) {
+        return false;
+      }
       try (LocalDiscovery discovery = new LocalDiscovery(app, "_adb-tls-connect._tcp.");
           Identity adb = Identity.loadPaired(app)) {
         adb.setTimeout(ADB_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -780,17 +809,16 @@ public final class TcpAdbArmer {
     }
   }
 
-  private static boolean ensureAdbWifiEnabled(Context app) throws InterruptedException {
+  private static void maybeEnableAdbWifi(Context app, boolean hasSecureSettings)
+      throws InterruptedException {
+    // Android 17+ may hide Settings.Global.adb_wifi_enabled until WRITE_SECURE_SETTINGS is
+    // granted, so only toggle when permitted and always attempt local mDNS discovery afterward.
+    if (!hasSecureSettings) return;
     if (Settings.Global.getInt(app.getContentResolver(), "adb_wifi_enabled", 0) != 0) {
-      return true;
-    }
-    if (app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
-        != PackageManager.PERMISSION_GRANTED) {
-      return false;
+      return;
     }
     Settings.Global.putInt(app.getContentResolver(), "adb_wifi_enabled", 1);
     Thread.sleep(1500);
-    return true;
   }
 
   private static String sendAdbCommand(Identity adb, String destination) {

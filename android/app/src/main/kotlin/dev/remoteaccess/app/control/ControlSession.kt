@@ -165,9 +165,15 @@ internal class ControlSession(
             val port = command.values[1]
             AdvancedControl.tcpAdbCommandAsync(context, action, port) { result ->
                 if (action == 2 || action == 3) {
-                    val verb = if (action == 2) "arm" else "disarm"
+                    val eventKind =
+                        when {
+                            action == 2 && result.ok -> "TCP ADB armed remotely"
+                            action == 2 -> "TCP ADB arm failed"
+                            result.ok -> "TCP ADB disarmed remotely"
+                            else -> "TCP ADB disarm failed"
+                        }
                     HostRuntime.io.execute {
-                        HostStore.get(context).record("Remote TCP ADB $verb: ${result.reason}", deviceId)
+                        HostStore.get(context).record(eventKind, deviceId)
                     }
                 }
                 if (!active.get() || !current()) {
