@@ -406,3 +406,36 @@ approval. **Google approval and actual public availability are still pending**;
 0.10.0/code 11 remains the last confirmed public version. Internal Play 0.12.0
 and the compatible production website/relay are available. Private submission,
 installed-update and cleanup receipts remain under `.local/advanced-control/`.
+
+## Android 0.14.0 / code 17 — full rollout submitted, internal track paused, 2026-12-13
+
+The owner authorized folding optional developer TCP ADB (`:5555`) arm/disarm,
+Quick Settings tile, armed status notification, post-unlock Wi-Fi auto-arm after
+restart, and single-RPC CLI control directly into `com.yepcontrol.app` (zero new
+manifest permissions, explicit local-only opt-ins), pausing the internal testing
+track, and submitting `0.14.0/code 17` directly for **100% production rollout**.
+
+Exact source `559c9ee3092b53a901e1a19b84d430c2dd07b2aa` passes full
+[Checks 49115468600](https://github.com/kzahel/yepcontrol/actions/runs/49115468600)
+and the full [Android release artifacts 49115471544](https://github.com/kzahel/yepcontrol/actions/runs/49115471544)
+gate (including `emulator-smoke / device`, `hosted-pairing`, `hosted-control`,
+`:app:lintRelease`, `:app:bundleRelease`, manifest verification, and upload
+signing). Downloaded `yepcontrol-play-17` receipt and SHA-256 verified before
+upload: `f487a52a8a219b37564b9f849ce48241b0be634f8d855eb048c150ee5b3c2b77`
+(35,744,397 bytes).
+
+In Play Console:
+- **Internal testing track:** paused (**This track is paused / Inactive**; testers
+  no longer receive internal releases).
+- **Production release:** uploaded exact signed `17 (0.14.0)` replacing
+  `16 (0.13.1)`, **100.0% rollout / all targeted countries**, **0 supported
+  devices lost** (7,442 Phone, 5,086 Tablet, 2,615 TV, 29 Car, 42 Desktop,
+  2 Android XR), and only the existing nonblocking deobfuscation-mapping warning.
+- **Publishing overview:** confirmed **Changes in review** for
+  **Production / 17 (0.14.0) / Start full rollout** with **Managed publishing off**
+  (automated quick checks running; changes are queued to enter Google review once
+  quick checks complete and publish automatically on approval).
+
+**This records Play Console submission, not Google approval or public store
+availability.** Signed artifact and build receipt remain ignored under
+`.local/release-0.14.0/`.
