@@ -30,7 +30,7 @@ export class LaneReader {
   ) {
     void this.pump();
   }
-  wait(id: number): Promise<Reply> {
+  wait(id: number, timeout = 15000): Promise<Reply> {
     if (!this.active) return Promise.reject(new Error("Connection ended"));
     if (this.replies.has(id) || this.replies.size >= 8)
       return Promise.reject(new Error("Too many pending replies"));
@@ -38,7 +38,7 @@ export class LaneReader {
       const timer = setTimeout(() => {
         this.replies.delete(id);
         reject(new ReplyTimeoutError());
-      }, 15000);
+      }, timeout);
       this.replies.set(id, { resolve, reject, timer });
     });
   }

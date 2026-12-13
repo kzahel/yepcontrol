@@ -9,6 +9,12 @@ export function serializeReply(reply: Reply): unknown {
   return reply;
 }
 
+export function replyOk(reply: Reply): boolean {
+  if (reply.kind === "result") return reply.code === 0;
+  if (reply.kind === "tcpAdb") return reply.ok;
+  return true;
+}
+
 /** Bound backpressure and release the pipe on cancellation; never retry a reply. */
 export async function output(value: unknown, signal: AbortSignal) {
   signal.throwIfAborted();

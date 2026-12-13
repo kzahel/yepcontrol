@@ -3,13 +3,14 @@ package dev.remoteaccess.protocol
 import org.json.JSONArray
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 
 class ControlTest {
     private fun bytes(hex: String) = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
-    @Test fun sharedCommandVectors() {
+    @Test fun sharedControlVectors() {
         val file = File(System.getProperty("vectors")).resolveSibling("control-v1.json")
         val vectors = JSONArray(file.readText())
         for (i in 0 until vectors.length()) {
@@ -23,6 +24,11 @@ class ControlTest {
                 "key" -> {
                     assertEquals(30, parsed.op)
                     assertEquals(listOf(if (expected.getString("key") == "center") 5 else 6), parsed.values)
+                }
+                "tcpAdb" -> {
+                    assertEquals(31, parsed.op)
+                    val action = listOf("status", "arm", "disarm").indexOf(expected.getString("action")) + 1
+                    assertEquals(listOf(action, expected.optInt("port", 5555)), parsed.values)
                 }
                 "navigation" -> assertEquals(listOf(2), parsed.values)
                 "text" -> assertEquals(expected.getString("text"), parsed.text)
@@ -54,6 +60,12 @@ class ControlTest {
                     )
                 }
             }
+            vector.optJSONObject("reply")?.let { reply ->
+                assertContentEquals(
+                    bytes(reply.getString("hex")),
+                    ControlCommand.reply(parsed.id, 8, reply.getString("payload").toByteArray(Charsets.UTF_8)),
+                )
+            }
         }
     }
 
@@ -80,6 +92,16 @@ class ControlTest {
         for (pin in listOf("", "123", "1".repeat(17), "1234\n", "１２３４", "123a")) {
             assertFails { ControlCommand.decode(bytes(header) + pin.toByteArray()) }
         }
+    }
+
+    @Test fun tcpAdbRejectsInvalidPayloadsAndBoundsReplies() {
+        val header = "415243311f00000000000001"
+        for (payload in listOf("", "02", "0215", "0215b300", "0015b3", "0415b3", "ff15b3", "0203ff")) {
+            assertFails { ControlCommand.decode(bytes(header + payload)) }
+        }
+        assertEquals(1024, ControlCommand.reply(1, 8, ByteArray(1012)).size)
+        assertFails { ControlCommand.reply(1, 8, ByteArray(1013)) }
+        assertFails { ControlCommand.reply(1, 9, ByteArray(0)) }
     }
 
     @Test fun touchRejectsMissingContactsInvalidFlagsAndNonfiniteSamples() {

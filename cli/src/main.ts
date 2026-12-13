@@ -16,7 +16,7 @@ import { parseCommand, requireCapability } from "./commands.js";
 import { MediaCliError } from "./media-errors.js";
 import { MediaJobs } from "./media-jobs.js";
 import { commandMediaRequest } from "./media-requests.js";
-import { serializeReply, output as writeOutput } from "./output.js";
+import { replyOk, serializeReply, output as writeOutput } from "./output.js";
 import { pair } from "./pair.js";
 import { privateArtifact, Store } from "./store.js";
 
@@ -30,6 +30,7 @@ const help = `YepControl CLI (Node 24+)
   text --from-stdin
   home | back | recents | launch PACKAGE
   key up|down|left|right|center|play-pause|stop|next|previous|rewind|fast-forward
+  adb status|arm|disarm [--port N]
   camera snapshot --out photo.jpg [--facing rear|front]
   camera frames --duration 10s --fps 1 --out-dir frames/ [--facing rear|front]
   microphone record --duration 10s --out audio.wav
@@ -98,6 +99,7 @@ async function main() {
         fps: { type: "string" },
         facing: { type: "string" },
         scene: { type: "string" },
+        port: { type: "string" },
         stdio: { type: "boolean" },
         selector: { type: "string" },
         "max-nodes": { type: "string" },
@@ -118,6 +120,8 @@ async function main() {
     process.stdout.write(help);
     return;
   }
+  if (values.port !== undefined && action !== "adb")
+    throw new Error("Use --port with adb status|arm|disarm");
   const capture = commandMediaRequest(action, args, values);
   const controller = new AbortController();
   const output = (value: unknown) => writeOutput(value, controller.signal);
@@ -246,6 +250,15 @@ async function main() {
         if (args.length !== 1) throw new Error("Use key KEY");
         command = parseCommand({ op: "key", key: args[0] });
         break;
+      case "adb":
+        if (args.length !== 1)
+          throw new Error("Use adb status|arm|disarm [--port N]");
+        command = {
+          op: "tcpAdb",
+          action: args[0],
+          ...(values.port !== undefined ? { port: Number(values.port) } : {}),
+        };
+        break;
       case "launch":
         command = { op: "launch", packageName: args[0] };
         break;
@@ -346,7 +359,7 @@ async function main() {
         height: reply.height,
       });
     } else await output(serializeReply(reply));
-    if (reply.kind === "result" && reply.code !== 0) process.exitCode = 1;
+    if (!replyOk(reply)) process.exitCode = 1;
   } finally {
     if (jobs?.active) {
       shutdownTimer ??= setTimeout(() => process.exit(1), 3000);

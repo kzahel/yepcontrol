@@ -24,6 +24,7 @@ export function parseCommand(value: unknown): Command {
     swipe: ["scene", "x", "y", "endX", "endY", "duration"],
     navigation: ["action"],
     key: ["key"],
+    tcpAdb: ["action", "port?"],
     text: ["text"],
     launch: ["packageName"],
   };
@@ -51,8 +52,12 @@ export function parseCommand(value: unknown): Command {
 
 export function requireCapability(
   command: Command,
-  state: Pick<ControlState, "a11y" | "a11yQuery" | "remoteKeys">,
+  state: Pick<ControlState, "a11y" | "a11yQuery" | "remoteKeys" | "tcpAdb">,
 ) {
+  if (command.op === "tcpAdb" && !state.tcpAdb)
+    throw new Error(
+      "Update YepControl on the phone to use remote TCP ADB control",
+    );
   if (command.op === "key" && !state.remoteKeys?.includes(command.key))
     throw new Error("This Android device does not advertise that remote key");
   if (

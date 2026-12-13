@@ -105,6 +105,21 @@ shutdown flushing are bounded, including when the caller stops reading.
 The CLI does not accept PINs, unlock, live-video rendering or transport-negotiation
 commands. Camera and microphone artifact operations are described below.
 
+### Remote TCP ADB control
+
+On a phone that advertises remote TCP ADB control, use `adb status`, `adb arm`,
+or `adb disarm`. Each accepts `--port N` with an integer from 1024 through 65535
+and defaults to 5555. The CLI prints the JSON `tcpAdb` reply and exits with code 1
+when the phone returns `ok: false`. The reply's `reason` gives a machine-readable
+result such as `disabled` or `wifi_required`.
+
+In `session --stdio`, send `{"id":"a1","op":"tcpAdb","action":"arm","port":5555}`.
+Use `status`, `arm`, or `disarm` for `action`. The `port` field is optional. The
+response includes the caller's `id`, the phone's `ok`, and the typed `reply`.
+The ready record and ordinary `status` reply include `state.tcpAdb` when the
+phone supports the operation. Its fields are `allowed`, `armed`, `autoArm`, and
+`port`. Older hosts omit it and require an app update for the `adb` commands.
+
 ### Diagnosing connection timeouts
 
 Run `pnpm --silent yepcontrol status --phone ID --verbose` or add `--verbose`

@@ -176,7 +176,10 @@ export class RemoteSession {
   ) {
     const id = ++this.sequence,
       encoded = encodeCommand(id, command);
-    const response = this.reader(lane).wait(id);
+    const response = this.reader(lane).wait(
+      id,
+      command.op === "tcpAdb" ? 30000 : undefined,
+    );
     const trace = this.adapters.onDiagnostic;
     const details = {
       sequence: id,

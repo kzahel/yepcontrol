@@ -63,6 +63,104 @@ it("reports argument failures as sanitized JSON on stderr", async () => {
   });
 });
 
+async function tcpAdbCli(args: string[], input?: string) {
+  const child = spawn(process.execPath, [
+    "--conditions=development",
+    "--import",
+    "tsx",
+    "cli/test/fixtures/tcp-adb.ts",
+    ...args,
+  ]);
+  let stdout = "",
+    stderr = "";
+  child.stdout.on("data", (data) => {
+    stdout += data;
+  });
+  child.stderr.on("data", (data) => {
+    stderr += data;
+  });
+  const closed = once(child, "close");
+  child.stdin.end(input);
+  const [code] = await closed;
+  return {
+    code,
+    replies: stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line)),
+    stderr,
+  };
+}
+
+it.each([
+  { action: "status", args: [], port: 5555, code: 0, reason: "ok" },
+  {
+    action: "arm",
+    args: ["--port", "1024"],
+    port: 1024,
+    code: 1,
+    reason: "wifi_required",
+  },
+  {
+    action: "disarm",
+    args: ["--port", "65535"],
+    port: 65535,
+    code: 0,
+    reason: "ok",
+  },
+])("prints the TCP ADB $action reply and uses exit code $code", async (test) => {
+  const result = await tcpAdbCli(["adb", test.action, ...test.args]);
+  expect(result).toEqual({
+    code: test.code,
+    replies: [
+      expect.objectContaining({
+        kind: "tcpAdb",
+        port: test.port,
+        reason: test.reason,
+        ok: test.code === 0,
+      }),
+    ],
+    stderr: "",
+  });
+});
+
+it("reports an upgrade requirement before sending TCP ADB to a legacy host", async () => {
+  const result = await tcpAdbCli(["adb", "arm", "--phone", "legacy", "--json"]);
+  expect(result.code).toBe(1);
+  expect(result.replies).toEqual([]);
+  expect(JSON.parse(result.stderr).error.message).toBe(
+    "Update YepControl on the phone to use remote TCP ADB control",
+  );
+});
+
+it("returns the typed refusal as a TCP ADB session reply", async () => {
+  const result = await tcpAdbCli(
+    ["session", "--stdio"],
+    '{"id":"arm1","op":"tcpAdb","action":"arm","port":5556}\n',
+  );
+  expect(result).toEqual({
+    code: 0,
+    replies: [
+      {
+        type: "ready",
+        state: { tcpAdb: expect.objectContaining({ port: 5555 }) },
+      },
+      {
+        id: "arm1",
+        ok: false,
+        reply: expect.objectContaining({
+          kind: "tcpAdb",
+          ok: false,
+          port: 5556,
+          reason: "wifi_required",
+        }),
+      },
+    ],
+    stderr: "",
+  });
+});
+
 async function blockedMedia(cancel: boolean) {
   const directory = await realpath(
     await mkdtemp(path.join(os.tmpdir(), "yep-media-pipe-")),
