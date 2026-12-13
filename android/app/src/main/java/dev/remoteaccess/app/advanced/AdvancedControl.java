@@ -50,7 +50,7 @@ public final class AdvancedControl {
   public static void forget(Context c) throws Exception {
     synchronized (Store.class) {
       if (Store.running) throw new IllegalStateException("Stop advanced control first");
-      if (TcpAdbArmer.isConfiguredPortOpen(c)) {
+      if (TcpAdbPrefs.armedByApp(c) && TcpAdbArmer.isConfiguredPortOpen(c)) {
         throw new IllegalStateException("Disarm TCP ADB first");
       }
       AdbTls.forget();

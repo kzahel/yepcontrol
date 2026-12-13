@@ -24,18 +24,22 @@ public final class TcpAdbTest {
     FakeSharedPreferences prefs = new FakeSharedPreferences();
     assertFalse(TcpAdbPrefs.autoArm(prefs));
     assertFalse(TcpAdbPrefs.remoteAllowed(prefs));
+    assertFalse(TcpAdbPrefs.armedByApp(prefs));
     assertEquals(5555, TcpAdbPrefs.port(prefs));
 
     TcpAdbPrefs.setAutoArm(prefs, true);
     TcpAdbPrefs.setRemoteAllowed(prefs, true);
+    TcpAdbPrefs.setArmedByApp(prefs, true);
     TcpAdbPrefs.setPort(prefs, 5556);
     assertTrue(TcpAdbPrefs.autoArm(prefs));
     assertTrue(TcpAdbPrefs.remoteAllowed(prefs));
+    assertTrue(TcpAdbPrefs.armedByApp(prefs));
     assertEquals(5556, TcpAdbPrefs.port(prefs));
 
     TcpAdbPrefs.clear(prefs);
     assertFalse(TcpAdbPrefs.autoArm(prefs));
     assertFalse(TcpAdbPrefs.remoteAllowed(prefs));
+    assertFalse(TcpAdbPrefs.armedByApp(prefs));
     assertEquals(5555, TcpAdbPrefs.port(prefs));
   }
 
@@ -111,6 +115,7 @@ public final class TcpAdbTest {
     assertTrue(status.ok);
     assertTrue(status.armed);
     assertFalse(status.allowed);
+    assertFalse(host.armedByApp);
     assertEquals(TcpAdbResult.REASON_OK, status.reason);
     assertEquals("TCP ADB :5555 armed", status.state);
     assertTrue(host.notificationShown);
@@ -189,6 +194,7 @@ public final class TcpAdbTest {
     assertTrue(armed.armed);
     assertEquals(TcpAdbResult.REASON_OK, armed.reason);
     assertTrue(host.notificationShown);
+    assertTrue(host.armedByApp);
 
     // Disarm works via direct TCP fallback even when Wi-Fi is off.
     host.wifi = false;
@@ -200,6 +206,7 @@ public final class TcpAdbTest {
     assertEquals(0, host.usbTlsCalls);
     assertEquals(1, host.usbTcpCalls);
     assertFalse(host.notificationShown);
+    assertFalse(host.armedByApp);
   }
 
   @Test
@@ -246,6 +253,7 @@ public final class TcpAdbTest {
     boolean closeOnUsbTls = false;
     boolean closeOnUsbTcp = false;
     boolean notificationShown = false;
+    boolean armedByApp = false;
     int tcpipCalls = 0;
     int usbTlsCalls = 0;
     int usbTcpCalls = 0;
@@ -314,6 +322,11 @@ public final class TcpAdbTest {
     @Override
     public void onNotification(boolean armed, int port) {
       notificationShown = armed;
+    }
+
+    @Override
+    public void setArmedByApp(boolean armed) {
+      armedByApp = armed;
     }
 
     @Override

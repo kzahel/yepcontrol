@@ -100,6 +100,8 @@ public final class TcpAdbArmer {
 
     void onNotification(boolean armed, int port);
 
+    void setArmedByApp(boolean armed);
+
     void onStateChanged();
   }
 
@@ -157,6 +159,7 @@ public final class TcpAdbArmer {
       String text = open ? ("TCP ADB :" + port + " armed") : ("TCP ADB :" + port + " off");
       if (!busy.get()) {
         boolean changed = applyProbe(open, port);
+        if (!open) host.setArmedByApp(false);
         host.onNotification(open, port);
         if (changed) host.onStateChanged();
       }
@@ -203,6 +206,7 @@ public final class TcpAdbArmer {
               TcpAdbResult.REASON_NOT_PAIRED);
         }
         if (host.isPortOpen(port)) {
+          host.setArmedByApp(true);
           return finish(
               host, true, true, port, "TCP ADB :" + port + " armed", TcpAdbResult.REASON_OK);
         }
@@ -242,6 +246,7 @@ public final class TcpAdbArmer {
         }
         for (int i = 0; i < POLL_ATTEMPTS; i++) {
           if (host.isPortOpen(port)) {
+            host.setArmedByApp(true);
             return finish(
                 host, true, true, port, "TCP ADB :" + port + " armed", TcpAdbResult.REASON_OK);
           }
@@ -301,6 +306,7 @@ public final class TcpAdbArmer {
       busyLabel = "Disarming…";
       try {
         if (!host.isPortOpen(port)) {
+          host.setArmedByApp(false);
           return finish(
               host, true, false, port, "TCP ADB :" + port + " off", TcpAdbResult.REASON_OK);
         }
@@ -336,6 +342,7 @@ public final class TcpAdbArmer {
           }
         }
         if (disarmed || !host.isPortOpen(port)) {
+          host.setArmedByApp(false);
           return finish(
               host, true, false, port, "TCP ADB :" + port + " off", TcpAdbResult.REASON_OK);
         }
@@ -349,6 +356,7 @@ public final class TcpAdbArmer {
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         boolean open = host.isPortOpen(port);
+        if (!open) host.setArmedByApp(false);
         return finish(
             host,
             !open,
@@ -358,6 +366,7 @@ public final class TcpAdbArmer {
             open ? TcpAdbResult.REASON_FAILED : TcpAdbResult.REASON_OK);
       } catch (Exception e) {
         boolean open = host.isPortOpen(port);
+        if (!open) host.setArmedByApp(false);
         return finish(
             host,
             !open,
@@ -639,6 +648,9 @@ public final class TcpAdbArmer {
               } else if (!open) {
                 TcpAdbNotification.cancel(target);
               }
+              if (!open) {
+                TcpAdbPrefs.setArmedByApp(target, false);
+              }
             }
           } finally {
             PROBE_BUSY.set(false);
@@ -800,6 +812,11 @@ public final class TcpAdbArmer {
       } else {
         TcpAdbNotification.cancel(app);
       }
+    }
+
+    @Override
+    public void setArmedByApp(boolean armed) {
+      TcpAdbPrefs.setArmedByApp(app, armed);
     }
 
     @Override

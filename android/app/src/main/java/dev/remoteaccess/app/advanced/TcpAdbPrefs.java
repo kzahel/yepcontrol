@@ -9,6 +9,7 @@ public final class TcpAdbPrefs {
   public static final String PREFS_NAME = "tcp_adb_prefs";
   public static final String KEY_AUTO_ARM = "auto_arm";
   public static final String KEY_REMOTE_ALLOWED = "remote_allowed";
+  public static final String KEY_ARMED_BY_APP = "armed_by_app";
   public static final String KEY_PORT = "port";
   public static final int DEFAULT_PORT = 5555;
   public static final int MIN_PORT = 1024;
@@ -60,6 +61,22 @@ public final class TcpAdbPrefs {
 
   public static void setRemoteAllowed(Context context, boolean enabled) {
     setRemoteAllowed(prefs(context), enabled);
+  }
+
+  public static boolean armedByApp(SharedPreferences prefs) {
+    return prefs.getBoolean(KEY_ARMED_BY_APP, false);
+  }
+
+  public static boolean armedByApp(Context context) {
+    return armedByApp(prefs(context));
+  }
+
+  public static void setArmedByApp(SharedPreferences prefs, boolean armed) {
+    prefs.edit().putBoolean(KEY_ARMED_BY_APP, armed).apply();
+  }
+
+  public static void setArmedByApp(Context context, boolean armed) {
+    setArmedByApp(prefs(context), armed);
   }
 
   public static int port(SharedPreferences prefs) {
