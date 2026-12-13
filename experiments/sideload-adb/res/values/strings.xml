@@ -1,6 +1,0 @@
-<resources>
-    <string name="navigation_heading">YepControl ADB</string>
-    <string name="app_name">YepControl ADB</string>
-    <string name="screen_access_label">YepControl ADB</string>
-    <string name="tile_arm_adb_label">Arm ADB :5555</string>
-</resources>

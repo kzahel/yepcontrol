@@ -44,9 +44,6 @@ if (proofKey.isNotEmpty()) {
 val releaseVersion = Properties().apply { rootProject.file("version.properties").reader().use { load(it) } }
 // Opt-in acceptance APK, with production capture code and no entry point in release.
 val mediaFixture = providers.gradleProperty("mediaFixture").orNull == "true"
-// Opt-in personal sideload APK (side-by-side app ID) adding on-phone TCP ADB (:5555) arming.
-val sideloadAdb = providers.gradleProperty("sideloadAdb").orNull == "true"
-require(!(mediaFixture && sideloadAdb)) { "Enable at most one of -PmediaFixture or -PsideloadAdb" }
 
 android {
     namespace = "dev.remoteaccess.app"
@@ -74,16 +71,11 @@ android {
         buildConfigField("String", "DEV_SHARING_WEBSITE", "\"\"")
         buildConfigField("boolean", "PROOF_RELAY", "false")
         buildConfigField("String", "PROOF_RELAY_KEY", "\"\"")
-        buildConfigField("boolean", "SIDELOAD_ADB_ARMER", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
         getByName("debug") {
             if (mediaFixture) applicationIdSuffix = ".mediafixture"
-            if (sideloadAdb) {
-                applicationIdSuffix = ".sideload"
-                buildConfigField("boolean", "SIDELOAD_ADB_ARMER", "true")
-            }
             buildConfigField("String", "DEV_SHARING_WEBSITE", "\"$devSharingWebsite\"")
             buildConfigField("boolean", "PROOF_RELAY", proofKey.isNotEmpty().toString())
             buildConfigField("String", "PROOF_RELAY_KEY", "\"$proofKey\"")
@@ -99,11 +91,6 @@ android {
         sourceSets["debug"].kotlin.srcDir("../../experiments/media-host/kotlin")
         sourceSets["debug"].manifest.srcFile("../../experiments/media-host/AndroidManifest.xml")
         sourceSets["debug"].res.srcDir("../../experiments/media-host/res")
-    }
-    if (sideloadAdb) {
-        sourceSets["debug"].java.srcDir("../../experiments/sideload-adb/java")
-        sourceSets["debug"].manifest.srcFile("../../experiments/sideload-adb/AndroidManifest.xml")
-        sourceSets["debug"].res.srcDir("../../experiments/sideload-adb/res")
     }
     lint {
         // The TV launcher banner is specified only at xhdpi (320 × 180).
@@ -152,6 +139,8 @@ dependencies {
     // Background work scheduling.
     //noinspection GradleDependency
     implementation("androidx.work:work-runtime:2.12.0")
+    testImplementation(kotlin("test-junit"))
+    testImplementation("org.json:json:20260814")
     androidTestImplementation(kotlin("test"))
     // Match the Room runtime used above.
     //noinspection GradleDependency
@@ -173,7 +162,7 @@ dependencies {
 tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach {
     dependsOn("kspDebugKotlin")
 }
-// These opt-in debug overlays use separate applicationIds not registered for FCM.
-if (mediaFixture || sideloadAdb) {
+// This opt-in debug overlay uses a separate applicationId not registered for FCM.
+if (mediaFixture) {
     tasks.matching { it.name == "processDebugGoogleServices" }.configureEach { enabled = false }
 }

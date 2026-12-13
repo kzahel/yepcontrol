@@ -1,0 +1,787 @@
+// SPDX-License-Identifier: MIT
+package dev.remoteaccess.app.advanced;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.UserManager;
+import android.provider.Settings;
+import android.service.quicksettings.TileService;
+import android.widget.Toast;
+import dev.remoteaccess.app.RestartRecovery;
+import io.github.muntashirakon.adb.AdbStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Arms and disarms system adbd TCP mode (:5555) via paired local Wireless debugging, with explicit
+ * opt-in gating for post-unlock auto-arm and remote control.
+ */
+public final class TcpAdbArmer {
+  public static final int ACTION_STATUS = 1;
+  public static final int ACTION_ARM = 2;
+  public static final int ACTION_DISARM = 3;
+
+  private static final int POLL_ATTEMPTS = 15;
+  private static final long POLL_INTERVAL_MS = 400L;
+
+  private static final ExecutorService ACTION_EXECUTOR = Executors.newSingleThreadExecutor();
+  private static final ExecutorService PROBE_EXECUTOR = Executors.newSingleThreadExecutor();
+  private static final AtomicBoolean PROBE_BUSY = new AtomicBoolean(false);
+  private static final CopyOnWriteArraySet<Runnable> LISTENERS = new CopyOnWriteArraySet<>();
+  private static final Controller CONTROLLER = new Controller();
+
+  private TcpAdbArmer() {}
+
+  enum TcpipOutcome {
+    SENT,
+    NEED_SETTINGS,
+    CONNECT_FAILED,
+    REJECTED
+  }
+
+  interface Host {
+    boolean isUserUnlocked();
+
+    boolean isPaired();
+
+    boolean isAutoArmEnabled();
+
+    boolean isRemoteAllowed();
+
+    int configuredPort();
+
+    boolean hasWifi();
+
+    boolean isPortOpen(int port);
+
+    TcpipOutcome sendTcpip(int port) throws Exception;
+
+    boolean sendUsbOverTls() throws Exception;
+
+    boolean sendUsbOverTcp(int port) throws Exception;
+
+    void sleepMs(long ms) throws InterruptedException;
+
+    void onNotification(boolean armed, int port);
+
+    void onStateChanged();
+  }
+
+  static final class Controller {
+    private final AtomicBoolean busy = new AtomicBoolean(false);
+    private volatile boolean initialized = false;
+    private volatile boolean lastArmed = false;
+    private volatile String stateText = "TCP ADB :" + TcpAdbPrefs.DEFAULT_PORT + " off";
+    private volatile String busyLabel = "Arming…";
+
+    boolean isLastArmed() {
+      return lastArmed;
+    }
+
+    boolean isBusy() {
+      return busy.get();
+    }
+
+    String stateText() {
+      return stateText;
+    }
+
+    String busyLabel() {
+      return busyLabel;
+    }
+
+    synchronized boolean applyProbe(boolean open, int port) {
+      if (busy.get()) return false;
+      String nextState = open ? ("TCP ADB :" + port + " armed") : ("TCP ADB :" + port + " off");
+      boolean changed = !initialized || lastArmed != open || !nextState.equals(stateText);
+      initialized = true;
+      lastArmed = open;
+      stateText = nextState;
+      return changed;
+    }
+
+    synchronized void reset() {
+      initialized = false;
+      lastArmed = false;
+      stateText = "TCP ADB :" + TcpAdbPrefs.DEFAULT_PORT + " off";
+      busyLabel = "Arming…";
+    }
+
+    TcpAdbResult statusBlocking(Host host, int port) {
+      if (!TcpAdbPrefs.isValidPort(port)) {
+        return makeResult(
+            host,
+            false,
+            lastArmed,
+            port,
+            "TCP ADB port must be between 1024 and 65535",
+            TcpAdbResult.REASON_UNSUPPORTED);
+      }
+      boolean open = host.isPortOpen(port);
+      String text = open ? ("TCP ADB :" + port + " armed") : ("TCP ADB :" + port + " off");
+      if (!busy.get()) {
+        boolean changed = applyProbe(open, port);
+        host.onNotification(open, port);
+        if (changed) host.onStateChanged();
+      }
+      return makeResult(host, true, open, port, text, TcpAdbResult.REASON_OK);
+    }
+
+    TcpAdbResult armBlocking(Host host, int port) {
+      if (!TcpAdbPrefs.isValidPort(port)) {
+        return makeResult(
+            host,
+            false,
+            lastArmed,
+            port,
+            "TCP ADB port must be between 1024 and 65535",
+            TcpAdbResult.REASON_UNSUPPORTED);
+      }
+      if (!busy.compareAndSet(false, true)) {
+        return makeResult(
+            host,
+            false,
+            lastArmed,
+            port,
+            "TCP ADB operation already in progress",
+            TcpAdbResult.REASON_BUSY);
+      }
+      busyLabel = "Arming…";
+      try {
+        if (!host.isUserUnlocked()) {
+          return finish(
+              host,
+              false,
+              false,
+              port,
+              "Unlock this device before arming TCP ADB",
+              TcpAdbResult.REASON_LOCKED);
+        }
+        if (!host.isPaired()) {
+          return finish(
+              host,
+              false,
+              false,
+              port,
+              "Pair Wireless debugging in YepControl first",
+              TcpAdbResult.REASON_NOT_PAIRED);
+        }
+        if (host.isPortOpen(port)) {
+          return finish(
+              host, true, true, port, "TCP ADB :" + port + " armed", TcpAdbResult.REASON_OK);
+        }
+        stateText = "Arming TCP ADB :" + port + "…";
+        host.onStateChanged();
+        if (!host.hasWifi()) {
+          return finish(
+              host,
+              false,
+              false,
+              port,
+              "Connect to Wi-Fi briefly to arm :" + port,
+              TcpAdbResult.REASON_WIFI_REQUIRED);
+        }
+        TcpipOutcome outcome = host.sendTcpip(port);
+        if (outcome == TcpipOutcome.NEED_SETTINGS) {
+          return finish(
+              host,
+              false,
+              false,
+              port,
+              "Turn on Wireless debugging in Android Settings first",
+              TcpAdbResult.REASON_FAILED);
+        }
+        if (outcome == TcpipOutcome.CONNECT_FAILED) {
+          return finish(
+              host,
+              false,
+              false,
+              port,
+              "Wireless debugging connect failed · check pairing",
+              TcpAdbResult.REASON_FAILED);
+        }
+        if (outcome == TcpipOutcome.REJECTED) {
+          return finish(
+              host, false, false, port, "adbd rejected tcpip:" + port, TcpAdbResult.REASON_FAILED);
+        }
+        for (int i = 0; i < POLL_ATTEMPTS; i++) {
+          if (host.isPortOpen(port)) {
+            return finish(
+                host, true, true, port, "TCP ADB :" + port + " armed", TcpAdbResult.REASON_OK);
+          }
+          host.sleepMs(POLL_INTERVAL_MS);
+        }
+        return finish(
+            host,
+            false,
+            false,
+            port,
+            "Timed out waiting for :" + port + " listener",
+            TcpAdbResult.REASON_FAILED);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        boolean open = host.isPortOpen(port);
+        return finish(
+            host,
+            false,
+            open,
+            port,
+            "Arming TCP ADB interrupted",
+            TcpAdbResult.REASON_FAILED);
+      } catch (Exception e) {
+        boolean open = host.isPortOpen(port);
+        return finish(
+            host,
+            false,
+            open,
+            port,
+            "Arming failed · check Wi-Fi and Wireless debugging pairing",
+            TcpAdbResult.REASON_FAILED);
+      } finally {
+        busy.set(false);
+        host.onStateChanged();
+      }
+    }
+
+    TcpAdbResult disarmBlocking(Host host, int port) {
+      if (!TcpAdbPrefs.isValidPort(port)) {
+        return makeResult(
+            host,
+            false,
+            lastArmed,
+            port,
+            "TCP ADB port must be between 1024 and 65535",
+            TcpAdbResult.REASON_UNSUPPORTED);
+      }
+      if (!busy.compareAndSet(false, true)) {
+        return makeResult(
+            host,
+            false,
+            lastArmed,
+            port,
+            "TCP ADB operation already in progress",
+            TcpAdbResult.REASON_BUSY);
+      }
+      busyLabel = "Disarming…";
+      try {
+        if (!host.isPortOpen(port)) {
+          return finish(
+              host, true, false, port, "TCP ADB :" + port + " off", TcpAdbResult.REASON_OK);
+        }
+        if (!host.isUserUnlocked()) {
+          return finish(
+              host,
+              false,
+              true,
+              port,
+              "Unlock this device before disarming TCP ADB",
+              TcpAdbResult.REASON_LOCKED);
+        }
+        if (!host.isPaired()) {
+          return finish(
+              host,
+              false,
+              true,
+              port,
+              "Pair Wireless debugging in YepControl first",
+              TcpAdbResult.REASON_NOT_PAIRED);
+        }
+        stateText = "Disarming TCP ADB :" + port + "…";
+        host.onStateChanged();
+        boolean disarmed = false;
+        if (host.hasWifi() && host.sendUsbOverTls()) {
+          disarmed = awaitClosed(host, port);
+        }
+        if (!disarmed) {
+          if (!host.isPortOpen(port)) {
+            disarmed = true;
+          } else if (host.sendUsbOverTcp(port)) {
+            disarmed = awaitClosed(host, port);
+          }
+        }
+        if (disarmed || !host.isPortOpen(port)) {
+          return finish(
+              host, true, false, port, "TCP ADB :" + port + " off", TcpAdbResult.REASON_OK);
+        }
+        return finish(
+            host,
+            false,
+            true,
+            port,
+            "Couldn’t disarm TCP ADB :" + port,
+            TcpAdbResult.REASON_FAILED);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        boolean open = host.isPortOpen(port);
+        return finish(
+            host,
+            !open,
+            open,
+            port,
+            open ? "Disarming TCP ADB interrupted" : ("TCP ADB :" + port + " off"),
+            open ? TcpAdbResult.REASON_FAILED : TcpAdbResult.REASON_OK);
+      } catch (Exception e) {
+        boolean open = host.isPortOpen(port);
+        return finish(
+            host,
+            !open,
+            open,
+            port,
+            open ? ("Couldn’t disarm TCP ADB :" + port) : ("TCP ADB :" + port + " off"),
+            open ? TcpAdbResult.REASON_FAILED : TcpAdbResult.REASON_OK);
+      } finally {
+        busy.set(false);
+        host.onStateChanged();
+      }
+    }
+
+    TcpAdbResult remoteCommandBlocking(Host host, int action, int port) {
+      int targetPort = port == 0 ? host.configuredPort() : port;
+      if (!TcpAdbPrefs.isValidPort(targetPort)) {
+        return makeResult(
+            host,
+            false,
+            lastArmed,
+            targetPort,
+            "TCP ADB port must be between 1024 and 65535",
+            TcpAdbResult.REASON_UNSUPPORTED);
+      }
+      if (action == ACTION_STATUS) {
+        return statusBlocking(host, targetPort);
+      }
+      if (action == ACTION_ARM) {
+        if (!host.isRemoteAllowed()) {
+          return makeResult(
+              host,
+              false,
+              lastArmed,
+              targetPort,
+              "Remote TCP ADB is turned off on this phone",
+              TcpAdbResult.REASON_DISABLED);
+        }
+        return armBlocking(host, targetPort);
+      }
+      if (action == ACTION_DISARM) {
+        if (!host.isRemoteAllowed()) {
+          return makeResult(
+              host,
+              false,
+              lastArmed,
+              targetPort,
+              "Remote TCP ADB is turned off on this phone",
+              TcpAdbResult.REASON_DISABLED);
+        }
+        return disarmBlocking(host, targetPort);
+      }
+      return makeResult(
+          host,
+          false,
+          lastArmed,
+          targetPort,
+          "Unsupported TCP ADB action",
+          TcpAdbResult.REASON_UNSUPPORTED);
+    }
+
+    private boolean awaitClosed(Host host, int port) throws InterruptedException {
+      for (int i = 0; i < POLL_ATTEMPTS; i++) {
+        if (!host.isPortOpen(port)) return true;
+        host.sleepMs(POLL_INTERVAL_MS);
+      }
+      return !host.isPortOpen(port);
+    }
+
+    private TcpAdbResult finish(
+        Host host, boolean ok, boolean armed, int port, String message, String reason) {
+      initialized = true;
+      lastArmed = armed;
+      stateText = message;
+      host.onNotification(armed, port);
+      return makeResult(host, ok, armed, port, message, reason);
+    }
+
+    private TcpAdbResult makeResult(
+        Host host, boolean ok, boolean armed, int port, String message, String reason) {
+      return new TcpAdbResult(
+          ok,
+          armed,
+          port,
+          host.isRemoteAllowed(),
+          host.isPaired(),
+          host.isAutoArmEnabled(),
+          message,
+          reason);
+    }
+  }
+
+  public static void addListener(Runnable listener) {
+    LISTENERS.add(listener);
+  }
+
+  public static void removeListener(Runnable listener) {
+    LISTENERS.remove(listener);
+  }
+
+  public static boolean autoArmEnabled(Context context) {
+    return TcpAdbPrefs.autoArm(context);
+  }
+
+  public static void setAutoArmEnabled(Context context, boolean enabled) {
+    Context app = context.getApplicationContext();
+    TcpAdbPrefs.setAutoArm(app, enabled);
+    if (!enabled) TcpAdbAutoArmWorker.cancel(app);
+    RestartRecovery.syncReceiver(app);
+    notifyListeners();
+  }
+
+  public static boolean remoteAllowed(Context context) {
+    return TcpAdbPrefs.remoteAllowed(context);
+  }
+
+  public static void setRemoteAllowed(Context context, boolean enabled) {
+    Context app = context.getApplicationContext();
+    TcpAdbPrefs.setRemoteAllowed(app, enabled);
+    notifyListeners();
+  }
+
+  public static int port(Context context) {
+    return TcpAdbPrefs.port(context);
+  }
+
+  public static String statusText(Context context) {
+    Context app = context.getApplicationContext();
+    refreshAsync(app, TcpAdbPrefs.port(app));
+    return CONTROLLER.stateText();
+  }
+
+  public static boolean isLastArmed() {
+    return CONTROLLER.isLastArmed();
+  }
+
+  public static boolean isBusy() {
+    return CONTROLLER.isBusy();
+  }
+
+  static String busyLabel() {
+    return CONTROLLER.busyLabel();
+  }
+
+  public static JSONObject reportState(Context context) throws JSONException {
+    Context app = context.getApplicationContext();
+    int port = TcpAdbPrefs.port(app);
+    refreshAsync(app, port);
+    return new JSONObject()
+        .put("allowed", TcpAdbPrefs.remoteAllowed(app))
+        .put("armed", CONTROLLER.isLastArmed())
+        .put("autoArm", TcpAdbPrefs.autoArm(app))
+        .put("port", port);
+  }
+
+  public static TcpAdbResult statusBlocking(Context context, int port) {
+    return CONTROLLER.statusBlocking(new AndroidHost(context.getApplicationContext()), port);
+  }
+
+  public static TcpAdbResult armBlocking(Context context, int port) {
+    return CONTROLLER.armBlocking(new AndroidHost(context.getApplicationContext()), port);
+  }
+
+  public static TcpAdbResult disarmBlocking(Context context, int port) {
+    return CONTROLLER.disarmBlocking(new AndroidHost(context.getApplicationContext()), port);
+  }
+
+  public static TcpAdbResult remoteCommandBlocking(Context context, int action, int port) {
+    return CONTROLLER.remoteCommandBlocking(
+        new AndroidHost(context.getApplicationContext()), action, port);
+  }
+
+  public static void armAsync(Context context, int port) {
+    armAsync(context, port, null);
+  }
+
+  public static void armAsync(Context context, int port, Runnable onComplete) {
+    Context app = context.getApplicationContext();
+    ACTION_EXECUTOR.execute(
+        () -> {
+          try {
+            TcpAdbResult result = armBlocking(app, port);
+            showToast(app, result.state);
+          } finally {
+            if (onComplete != null) onComplete.run();
+          }
+        });
+  }
+
+  public static void disarmAsync(Context context, int port) {
+    disarmAsync(context, port, null);
+  }
+
+  public static void disarmAsync(Context context, int port, Runnable onComplete) {
+    Context app = context.getApplicationContext();
+    ACTION_EXECUTOR.execute(
+        () -> {
+          try {
+            TcpAdbResult result = disarmBlocking(app, port);
+            showToast(app, result.state);
+          } finally {
+            if (onComplete != null) onComplete.run();
+          }
+        });
+  }
+
+  static void refreshAsync(Context app, int port) {
+    if (CONTROLLER.isBusy() || !PROBE_BUSY.compareAndSet(false, true)) return;
+    Context target = app.getApplicationContext();
+    PROBE_EXECUTOR.execute(
+        () -> {
+          try {
+            boolean open = isPortOpen(port);
+            if (!CONTROLLER.isBusy()) {
+              boolean changed = CONTROLLER.applyProbe(open, port);
+              if (changed) {
+                if (open) {
+                  TcpAdbNotification.show(target, port);
+                } else {
+                  TcpAdbNotification.cancel(target);
+                }
+                requestTileRefresh(target);
+                notifyListeners();
+              } else if (!open) {
+                TcpAdbNotification.cancel(target);
+              }
+            }
+          } finally {
+            PROBE_BUSY.set(false);
+          }
+        });
+  }
+
+  static void onForget(Context context) {
+    Context app = context.getApplicationContext();
+    TcpAdbPrefs.clear(app);
+    TcpAdbAutoArmWorker.cancel(app);
+    TcpAdbNotification.cancel(app);
+    CONTROLLER.reset();
+    RestartRecovery.syncReceiver(app);
+    requestTileRefresh(app);
+    notifyListeners();
+  }
+
+  private static final class AndroidHost implements Host {
+    private final Context app;
+
+    AndroidHost(Context app) {
+      this.app = app;
+    }
+
+    @Override
+    public boolean isUserUnlocked() {
+      UserManager um = app.getSystemService(UserManager.class);
+      return um != null && um.isUserUnlocked();
+    }
+
+    @Override
+    public boolean isPaired() {
+      return AdvancedControl.paired(app);
+    }
+
+    @Override
+    public boolean isAutoArmEnabled() {
+      return TcpAdbPrefs.autoArm(app);
+    }
+
+    @Override
+    public boolean isRemoteAllowed() {
+      return TcpAdbPrefs.remoteAllowed(app);
+    }
+
+    @Override
+    public int configuredPort() {
+      return TcpAdbPrefs.port(app);
+    }
+
+    @Override
+    public boolean hasWifi() {
+      return TcpAdbArmer.hasWifi(app);
+    }
+
+    @Override
+    public boolean isPortOpen(int port) {
+      return TcpAdbArmer.isPortOpen(port);
+    }
+
+    @Override
+    public TcpipOutcome sendTcpip(int port) throws Exception {
+      if (!ensureAdbWifiEnabled(app)) {
+        return TcpipOutcome.NEED_SETTINGS;
+      }
+      try (LocalDiscovery discovery = new LocalDiscovery(app, "_adb-tls-connect._tcp.");
+          Identity adb = Identity.loadPaired(app)) {
+        adb.setTimeout(8, TimeUnit.SECONDS);
+        int tlsPort = discovery.await(12);
+        if (!adb.connect("127.0.0.1", tlsPort)) {
+          return TcpipOutcome.CONNECT_FAILED;
+        }
+        if (app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+            != PackageManager.PERMISSION_GRANTED) {
+          try {
+            Broker.shell(
+                adb,
+                "pm grant "
+                    + app.getPackageName()
+                    + " android.permission.WRITE_SECURE_SETTINGS");
+          } catch (Exception ignored) {
+          }
+        }
+        String reply = sendAdbCommand(adb, "tcpip:" + port);
+        if (reply != null && reply.toLowerCase(Locale.ROOT).contains("error")) {
+          return TcpipOutcome.REJECTED;
+        }
+        return TcpipOutcome.SENT;
+      }
+    }
+
+    @Override
+    public boolean sendUsbOverTls() throws Exception {
+      if (!ensureAdbWifiEnabled(app)) return false;
+      try (LocalDiscovery discovery = new LocalDiscovery(app, "_adb-tls-connect._tcp.");
+          Identity adb = Identity.loadPaired(app)) {
+        adb.setTimeout(8, TimeUnit.SECONDS);
+        int tlsPort = discovery.await(12);
+        if (!adb.connect("127.0.0.1", tlsPort)) return false;
+        String reply = sendAdbCommand(adb, "usb:");
+        return reply == null || !reply.toLowerCase(Locale.ROOT).contains("error");
+      } catch (InterruptedException e) {
+        throw e;
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
+    @Override
+    public boolean sendUsbOverTcp(int port) throws Exception {
+      try (Identity adb = Identity.loadPaired(app)) {
+        adb.setTimeout(8, TimeUnit.SECONDS);
+        if (!adb.connect("127.0.0.1", port)) return false;
+        String reply = sendAdbCommand(adb, "usb:");
+        return reply == null || !reply.toLowerCase(Locale.ROOT).contains("error");
+      } catch (InterruptedException e) {
+        throw e;
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
+    @Override
+    public void sleepMs(long ms) throws InterruptedException {
+      Thread.sleep(ms);
+    }
+
+    @Override
+    public void onNotification(boolean armed, int port) {
+      if (armed) {
+        TcpAdbNotification.show(app, port);
+      } else {
+        TcpAdbNotification.cancel(app);
+      }
+    }
+
+    @Override
+    public void onStateChanged() {
+      requestTileRefresh(app);
+      notifyListeners();
+    }
+  }
+
+  private static boolean ensureAdbWifiEnabled(Context app) throws InterruptedException {
+    if (Settings.Global.getInt(app.getContentResolver(), "adb_wifi_enabled", 0) != 0) {
+      return true;
+    }
+    if (app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+        != PackageManager.PERMISSION_GRANTED) {
+      return false;
+    }
+    Settings.Global.putInt(app.getContentResolver(), "adb_wifi_enabled", 1);
+    Thread.sleep(1500);
+    return true;
+  }
+
+  private static String sendAdbCommand(Identity adb, String destination) {
+    try (AdbStream stream = adb.openStream(destination)) {
+      InputStream in = stream.openInputStream();
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      byte[] buf = new byte[512];
+      long deadline = System.currentTimeMillis() + 5000;
+      while (System.currentTimeMillis() < deadline) {
+        int n = in.read(buf);
+        if (n < 0) break;
+        out.write(buf, 0, n);
+        if (out.size() > 4096) break;
+      }
+      return new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
+    } catch (Exception ignored) {
+      // adbd exits and resets the stream immediately when switching transport modes;
+      // the caller verifies success by polling the TCP listener directly.
+      return "";
+    }
+  }
+
+  @SuppressWarnings("deprecation")
+  private static boolean hasWifi(Context context) {
+    ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+    if (cm == null) return false;
+    Network[] networks = cm.getAllNetworks();
+    if (networks == null) return false;
+    for (Network network : networks) {
+      NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+      if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return true;
+    }
+    return false;
+  }
+
+  private static boolean isPortOpen(int port) {
+    try (Socket s = new Socket()) {
+      s.connect(new InetSocketAddress("127.0.0.1", port), 400);
+      return true;
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  private static void showToast(Context app, String message) {
+    if (message == null || message.isEmpty()) return;
+    new Handler(Looper.getMainLooper())
+        .post(() -> Toast.makeText(app, message, Toast.LENGTH_SHORT).show());
+  }
+
+  private static void requestTileRefresh(Context app) {
+    try {
+      TileService.requestListeningState(app, new ComponentName(app, TcpAdbTileService.class));
+    } catch (Exception ignored) {
+    }
+  }
+
+  private static void notifyListeners() {
+    for (Runnable listener : LISTENERS) {
+      try {
+        listener.run();
+      } catch (Exception ignored) {
+      }
+    }
+  }
+}

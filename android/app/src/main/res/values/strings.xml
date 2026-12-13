@@ -11,4 +11,5 @@
     <string name="tv_android_code_title">Enter Android’s code</string>
     <string name="tv_android_code_count">%1$d of 6 digits entered</string>
     <string name="tv_android_code_mask" translatable="false">%1$s%2$s</string>
+    <string name="tile_tcp_adb_label">TCP ADB :5555</string>
 </resources>

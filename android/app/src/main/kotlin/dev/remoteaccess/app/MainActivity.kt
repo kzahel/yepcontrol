@@ -38,6 +38,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.PackageManagerCompat
 import androidx.core.content.UnusedAppRestrictionsConstants
 import androidx.core.net.toUri
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModelProvider
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
@@ -45,6 +47,7 @@ import com.google.mlkit.common.MlKitException
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.remoteaccess.app.advanced.AdvancedControl
+import dev.remoteaccess.app.advanced.TcpAdbArmer
 import dev.remoteaccess.app.control.LocalSettingsProtection
 import dev.remoteaccess.app.control.ScreenAccessService
 import dev.remoteaccess.app.media.MediaController
@@ -119,7 +122,20 @@ class MainActivity : ComponentActivity() {
             this,
         )}|${AdvancedControl.running()}|${AdvancedControl.ready()}|${WakeSupport.notificationsAllowed(
             this,
-        )}|${AdvancedControl.sideloadTcpAdbState(this)}"
+        )}|${TcpAdbArmer.statusText(
+            this,
+        )}|${TcpAdbArmer.isLastArmed()}|${TcpAdbArmer.isBusy()}|${TcpAdbArmer.autoArmEnabled(
+            this,
+        )}|${TcpAdbArmer.remoteAllowed(this)}"
+
+    private val tcpAdbListener =
+        Runnable {
+            handler.post {
+                if (!isDestroyed && listening && loaded && page in setOf("advanced", "advanced-setup")) {
+                    render()
+                }
+            }
+        }
 
     private val refresh =
         object : Runnable {
@@ -174,6 +190,7 @@ class MainActivity : ComponentActivity() {
         store.listeners.add(listener)
         LocalSettingsProtection.listeners.add(protectionListener)
         giveControl.listeners.add(giveListener)
+        TcpAdbArmer.addListener(tcpAdbListener)
         giveListener()
         ForegroundAccess.start(this, foregroundOwner)
         if (loaded) render()
@@ -239,6 +256,7 @@ class MainActivity : ComponentActivity() {
         store.listeners.remove(listener)
         LocalSettingsProtection.listeners.remove(protectionListener)
         giveControl.listeners.remove(giveListener)
+        TcpAdbArmer.removeListener(tcpAdbListener)
         if (!isChangingConfigurations) giveControl.cancel()
         ForegroundAccess.stop(foregroundOwner)
         super.onStop()
@@ -958,12 +976,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (AdvancedControl.sideloadTcpAdbEnabled()) {
-            text(layout, AdvancedControl.sideloadTcpAdbState(this), 16f)
-            button(layout, "Arm TCP ADB (:5555)", View.NO_ID) {
-                AdvancedControl.armTcpAdb(this, 5555)
-                render()
-            }
+        if (AdvancedControl.paired(this)) {
+            tcpAdbSection(layout)
         }
         val unpaired = !AdvancedControl.paired(this)
         if (unpaired) {
@@ -1013,6 +1027,112 @@ class MainActivity : ComponentActivity() {
         handler.removeCallbacks(refresh)
         advancedRevision = advancedState()
         handler.postDelayed(refresh, 1500)
+    }
+
+    private fun tcpAdbSection(layout: LinearLayout) {
+        val port = TcpAdbArmer.port(this)
+        val armed = TcpAdbArmer.isLastArmed()
+        val tcpBusy = TcpAdbArmer.isBusy()
+        val autoArm = TcpAdbArmer.autoArmEnabled(this)
+        val remoteAllowed = TcpAdbArmer.remoteAllowed(this)
+        val tcp = section(layout)
+        text(tcp, "Developer · TCP ADB (:$port)", 20f)
+        text(
+            tcp,
+            "Opens ADB on TCP port $port across active networks (Wi-Fi / VPN). Keep off unless you trust the network or use a private VPN.",
+            14f,
+        )
+        text(tcp, TcpAdbArmer.statusText(this), 16f).apply {
+            id = R.id.tcp_adb_status
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        button(tcp, "Arm TCP ADB (:$port)", R.id.tcp_adb_arm) {
+            TcpAdbArmer.armAsync(this, port)
+            render()
+        }.isEnabled = !busy && !tcpBusy
+        button(tcp, "Disarm TCP ADB", R.id.tcp_adb_disarm) {
+            TcpAdbArmer.disarmAsync(this, port)
+            render()
+        }.isEnabled = !busy && !tcpBusy && armed
+        check(
+            tcp,
+            "Auto-arm TCP ADB after restart",
+            "Re-arms TCP ADB :$port after your first local unlock on Wi-Fi",
+            autoArm,
+            R.id.tcp_adb_auto_arm,
+        ) {
+            if (autoArm) {
+                perform { TcpAdbArmer.setAutoArmEnabled(this, false) }
+            } else {
+                confirmLocalTcpAdbToggle(
+                    "Auto-arm TCP ADB after restart?",
+                    "After your first local unlock on Wi-Fi, YepControl will open ADB on TCP port $port across active networks. Confirm on $deviceLabel.",
+                    "Enable",
+                ) {
+                    perform { TcpAdbArmer.setAutoArmEnabled(this, true) }
+                }
+            }
+        }
+        check(
+            tcp,
+            "Allow remote TCP ADB",
+            "Lets paired devices arm or disarm TCP ADB :$port remotely",
+            remoteAllowed,
+            R.id.tcp_adb_remote_allowed,
+        ) {
+            if (remoteAllowed) {
+                perform { TcpAdbArmer.setRemoteAllowed(this, false) }
+            } else {
+                confirmLocalTcpAdbToggle(
+                    "Allow remote TCP ADB?",
+                    "Enabled paired devices will be able to arm or disarm ADB on TCP port $port across active networks. Confirm on $deviceLabel.",
+                    "Allow",
+                ) {
+                    perform { TcpAdbArmer.setRemoteAllowed(this, true) }
+                }
+            }
+        }
+    }
+
+    /** Requires direct on-device confirmation; blocks remote input even when unrestricted control is on. */
+    private fun confirmLocalTcpAdbToggle(
+        title: String,
+        message: String,
+        confirmLabel: String,
+        onConfirm: () -> Unit,
+    ) {
+        val dialog =
+            AlertDialog
+                .Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(confirmLabel) { _, _ ->
+                    if (!LocalSettingsProtection.blocked) return@setPositiveButton
+                    onConfirm()
+                }.create()
+        val observer =
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    LocalSettingsProtection.set(dialog, dialog.isShowing, hideScreen = false, requireLocal = true)
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    LocalSettingsProtection.set(dialog, false)
+                }
+
+                override fun onDestroy(owner: LifecycleOwner) {
+                    dialog.dismiss()
+                }
+            }
+        dialog.setOnDismissListener {
+            lifecycle.removeObserver(observer)
+            LocalSettingsProtection.set(dialog, false)
+            render()
+        }
+        lifecycle.addObserver(observer)
+        LocalSettingsProtection.set(dialog, protected = true, hideScreen = false, requireLocal = true)
+        dialog.show()
     }
 
     private fun unrestrictedSettings(layout: LinearLayout) {

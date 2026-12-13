@@ -9,12 +9,12 @@ import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 import dev.remoteaccess.app.MainActivity;
 
-/** Personal sideload-only Quick Settings tile to arm TCP ADB (:5555) on-device. */
+/** Quick Settings tile to toggle TCP ADB (:5555) on-device after Wireless debugging pairing. */
 public final class TcpAdbTileService extends TileService {
   @Override
   public void onStartListening() {
     super.onStartListening();
-    TcpAdbArmer.refreshAsync(getApplicationContext(), 5555);
+    TcpAdbArmer.refreshAsync(getApplicationContext(), TcpAdbArmer.port(this));
     updateTile();
   }
 
@@ -25,7 +25,16 @@ public final class TcpAdbTileService extends TileService {
       openMainActivity();
       return;
     }
-    TcpAdbArmer.arm(this, 5555);
+    if (TcpAdbArmer.isBusy()) {
+      updateTile();
+      return;
+    }
+    int port = TcpAdbArmer.port(this);
+    if (TcpAdbArmer.isLastArmed()) {
+      TcpAdbArmer.disarmAsync(this, port);
+    } else {
+      TcpAdbArmer.armAsync(this, port);
+    }
     updateTile();
   }
 
@@ -45,10 +54,17 @@ public final class TcpAdbTileService extends TileService {
   private void updateTile() {
     Tile tile = getQsTile();
     if (tile == null) return;
+    if (!AdvancedControl.paired(this)) {
+      tile.setState(Tile.STATE_UNAVAILABLE);
+      tile.setSubtitle("Pair in app");
+      tile.updateTile();
+      return;
+    }
+    int port = TcpAdbArmer.port(this);
     boolean armed = TcpAdbArmer.isLastArmed();
     tile.setState(armed ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
     tile.setSubtitle(
-        TcpAdbArmer.isBusy() ? "Arming…" : (armed ? ":5555 armed" : "Tap to arm"));
+        TcpAdbArmer.isBusy() ? TcpAdbArmer.busyLabel() : (armed ? ":" + port + " armed" : "Tap to arm"));
     tile.updateTile();
   }
 }

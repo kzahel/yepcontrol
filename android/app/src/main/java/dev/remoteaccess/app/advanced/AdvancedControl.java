@@ -54,6 +54,7 @@ public final class AdvancedControl {
       Vault.forget(c);
       Store.prefs(c).edit().clear().apply();
     }
+    TcpAdbArmer.onForget(c);
   }
 
   /** Called only after normal controller, scene, keyguard and settings policy checks. */
@@ -70,29 +71,12 @@ public final class AdvancedControl {
     }
   }
 
-  public static boolean sideloadTcpAdbEnabled() {
-    return dev.remoteaccess.app.BuildConfig.SIDELOAD_ADB_ARMER;
+  public static JSONObject tcpAdbStateReport(Context c) throws org.json.JSONException {
+    return TcpAdbArmer.reportState(c);
   }
 
-  public static String sideloadTcpAdbState(Context c) {
-    if (!dev.remoteaccess.app.BuildConfig.SIDELOAD_ADB_ARMER) return "";
-    try {
-      return (String)
-          Class.forName("dev.remoteaccess.app.advanced.TcpAdbArmer")
-              .getMethod("status", Context.class)
-              .invoke(null, c);
-    } catch (Exception e) {
-      return "TCP ADB armer unavailable";
-    }
-  }
-
-  public static void armTcpAdb(Context c, int port) {
-    if (!dev.remoteaccess.app.BuildConfig.SIDELOAD_ADB_ARMER) return;
-    try {
-      Class.forName("dev.remoteaccess.app.advanced.TcpAdbArmer")
-          .getMethod("arm", Context.class, int.class)
-          .invoke(null, c, port);
-    } catch (Exception ignored) {
-    }
+  public static JSONObject tcpAdbCommandBlocking(Context c, int action, int port)
+      throws org.json.JSONException {
+    return TcpAdbArmer.remoteCommandBlocking(c, action, port).toJson();
   }
 }
