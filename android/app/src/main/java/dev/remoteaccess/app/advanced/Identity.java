@@ -22,11 +22,20 @@ final class Identity extends AbsAdbConnectionManager {
   private final Certificate cert;
 
   Identity(Context context, String epoch) throws Exception {
+    this(context, epoch, true);
+  }
+
+  static Identity loadPaired(Context context) throws Exception {
+    return new Identity(context, null, false);
+  }
+
+  private Identity(Context context, String epoch, boolean allowCreate) throws Exception {
     setApi(android.os.Build.VERSION.SDK_INT);
     File file = new File(context.getNoBackupFilesDir(), "advanced-identity");
     JSONObject saved;
     if (file.exists())
       saved = new JSONObject(new String(Vault.read(context, file), StandardCharsets.UTF_8));
+    else if (!allowCreate) throw new IOException("Advanced control is not paired yet");
     else {
       KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
       generator.initialize(2048);
@@ -54,7 +63,7 @@ final class Identity extends AbsAdbConnectionManager {
               .put("key", Base64.encodeToString(pair.getPrivate().getEncoded(), Base64.NO_WRAP))
               .put("certificate", Base64.encodeToString(der, Base64.NO_WRAP));
       synchronized (Store.class) {
-        if (!Store.current(epoch)) throw new IOException("Start cancelled");
+        if (epoch != null && !Store.current(epoch)) throw new IOException("Start cancelled");
         Vault.write(context, file, saved.toString().getBytes(StandardCharsets.UTF_8));
       }
     }
@@ -72,7 +81,7 @@ final class Identity extends AbsAdbConnectionManager {
       hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
     String fingerprint = hex.toString();
     synchronized (Store.class) {
-      if (!Store.current(epoch)) throw new IOException("Start cancelled");
+      if (epoch != null && !Store.current(epoch)) throw new IOException("Start cancelled");
       AdbTls.bind(key, (java.security.cert.X509Certificate) cert);
       Store.prefs(context).edit().putString("identity", fingerprint).apply();
     }

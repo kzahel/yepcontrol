@@ -69,4 +69,30 @@ public final class AdvancedControl {
     } catch (Exception ignored) {
     }
   }
+
+  public static boolean sideloadTcpAdbEnabled() {
+    return dev.remoteaccess.app.BuildConfig.SIDELOAD_ADB_ARMER;
+  }
+
+  public static String sideloadTcpAdbState(Context c) {
+    if (!dev.remoteaccess.app.BuildConfig.SIDELOAD_ADB_ARMER) return "";
+    try {
+      return (String)
+          Class.forName("dev.remoteaccess.app.advanced.TcpAdbArmer")
+              .getMethod("status", Context.class)
+              .invoke(null, c);
+    } catch (Exception e) {
+      return "TCP ADB armer unavailable";
+    }
+  }
+
+  public static void armTcpAdb(Context c, int port) {
+    if (!dev.remoteaccess.app.BuildConfig.SIDELOAD_ADB_ARMER) return;
+    try {
+      Class.forName("dev.remoteaccess.app.advanced.TcpAdbArmer")
+          .getMethod("arm", Context.class, int.class)
+          .invoke(null, c, port);
+    } catch (Exception ignored) {
+    }
+  }
 }

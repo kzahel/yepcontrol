@@ -117,7 +117,9 @@ class MainActivity : ComponentActivity() {
     private fun advancedState() =
         "${AdvancedControl.state()}|${AdvancedControl.paired(
             this,
-        )}|${AdvancedControl.running()}|${AdvancedControl.ready()}|${WakeSupport.notificationsAllowed(this)}"
+        )}|${AdvancedControl.running()}|${AdvancedControl.ready()}|${WakeSupport.notificationsAllowed(
+            this,
+        )}|${AdvancedControl.sideloadTcpAdbState(this)}"
 
     private val refresh =
         object : Runnable {
@@ -954,6 +956,13 @@ class MainActivity : ComponentActivity() {
                     AdvancedControl.start(this)
                     render()
                 }
+            }
+        }
+        if (AdvancedControl.sideloadTcpAdbEnabled()) {
+            text(layout, AdvancedControl.sideloadTcpAdbState(this), 16f)
+            button(layout, "Arm TCP ADB (:5555)", View.NO_ID) {
+                AdvancedControl.armTcpAdb(this, 5555)
+                render()
             }
         }
         val unpaired = !AdvancedControl.paired(this)
