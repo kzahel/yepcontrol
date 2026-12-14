@@ -51,6 +51,8 @@ internal class SemanticAccess {
             .put("checked", node.isChecked)
             .put("selected", node.isSelected)
             .put("checkable", node.isCheckable)
+            .put("focused", node.isFocused)
+            .put("focusable", node.isFocusable)
             .put(
                 "stateDescription",
                 if (password) {
@@ -111,7 +113,8 @@ internal class SemanticAccess {
                 node.viewIdResourceName.orEmpty(),
                 node.className?.toString().orEmpty(),
                 node.packageName?.toString().orEmpty(),
-                "${node.childCount}|${node.isEnabled}|${node.isVisibleToUser}|${node.isChecked}|${node.isSelected}|${node.isCheckable}",
+                "${node.childCount}|${node.isEnabled}|${node.isVisibleToUser}|${node.isChecked}|${node.isSelected}|${node.isCheckable}|" +
+                    "${node.isFocused}|${node.isFocusable}",
                 node.actionList
                     .map { it.id }
                     .sorted()
@@ -139,7 +142,7 @@ internal class SemanticAccess {
         ) {
             return false
         }
-        val flags = listOf("clickable", "editable", "scrollable", "enabled", "checked", "selected").filter { selector.has(it) }
+        val flags = UiSelector.flags.filter { selector.has(it) }
         if (flags.isEmpty()) return true
         val descriptor = description(node, 0, -1)
         return flags.all { selector.getBoolean(it) == descriptor.getBoolean(it) }
@@ -150,8 +153,7 @@ internal class SemanticAccess {
         owner: Any,
         root: AccessibilityNodeInfo,
         request: ControlCommand? = null,
-    ): ByteArray? {
-        clear()
+    ): AccessibilityResult<ByteArray> {
         val all = mutableListOf<Target>()
         val parents = mutableListOf<Int>()
         val matched = mutableListOf<Int>()
@@ -161,15 +163,18 @@ internal class SemanticAccess {
         var visited = 0
         var lookups = 0
         var stop = false
-        val started = SystemClock.elapsedRealtime()
-        val maxNodes = request?.values?.get(0) ?: 128
-        val maxDepth = request?.values?.get(1) ?: 20
-        val maxMatches = request?.values?.get(2) ?: 0
-        val timeout = request?.values?.get(3) ?: 1000
-        val window = root.windowId
+        val ids = mutableMapOf<Int, Int>()
         var traversalStarted = false
+        var keepTargets = false
 
         try {
+            clear()
+            val started = SystemClock.elapsedRealtime()
+            val maxNodes = request?.values?.get(0) ?: 128
+            val maxDepth = request?.values?.get(1) ?: 20
+            val maxMatches = request?.values?.get(2) ?: 0
+            val timeout = request?.values?.get(3) ?: 1000
+            val window = root.windowId
             val selector = if (query) UiSelector.parse(requireNotNull(request).text) else null
 
             fun visit(
@@ -234,7 +239,7 @@ internal class SemanticAccess {
             }
             traversalStarted = true
             visit(root, -1, emptyList())
-            if (all.isEmpty()) return null
+            snapshotRefusal(all.size)?.let { return it }
             val selected = linkedSetOf(0)
             if (query) {
                 for (match in matched) {
@@ -246,7 +251,6 @@ internal class SemanticAccess {
             }
             val nodes = JSONArray()
             val targets = mutableListOf<Target>()
-            val ids = mutableMapOf<Int, Int>()
             var bytes = 4096
             for (index in all.indices) {
                 if (index !in selected) continue
@@ -254,7 +258,7 @@ internal class SemanticAccess {
                 val id = targets.size
                 val descriptor = description(target.node, id, if (index == 0) -1 else ids.getValue(parents[index]))
                 bytes += descriptor.toString().toByteArray().size + 1
-                if (bytes > 524276) {
+                if (bytes > MAX_SNAPSHOT_PAYLOAD_BYTES) {
                     reasons.add("bytes")
                     break
                 }
@@ -262,10 +266,7 @@ internal class SemanticAccess {
                 targets.add(target.copy(signature = signature(target.node)))
                 ids[index] = id
             }
-            if (targets.isEmpty()) {
-                all.forEach { it.node.recycle() }
-                return null
-            }
+            if (targets.isEmpty()) return AccessibilityRefusal.PAYLOAD_TOO_LARGE
             val token = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 255) }
             val result =
                 JSONObject()
@@ -288,17 +289,15 @@ internal class SemanticAccess {
                 if (query) result.put("matches", JSONArray(matched.mapNotNull { ids[it] }))
             }
             val payload = result.toString().toByteArray()
-            if (payload.size > 524276) {
-                all.forEach { it.node.recycle() }
-                return null
-            }
-            all.forEachIndexed { index, target -> if (index !in ids) target.node.recycle() }
+            snapshotRefusal(all.size, payload.size)?.let { return it }
             observation = Observation(owner, token, window, SystemClock.elapsedRealtime(), targets)
-            return payload
+            keepTargets = true
+            return AccessibilityResult.Available(payload)
         } catch (_: Exception) {
+            return AccessibilityRefusal.EXCEPTION
+        } finally {
             if (!traversalStarted) root.recycle()
-            all.forEach { it.node.recycle() }
-            return null
+            all.forEachIndexed { index, target -> if (!keepTargets || index !in ids) target.node.recycle() }
         }
     }
 
@@ -306,23 +305,29 @@ internal class SemanticAccess {
     fun act(
         owner: Any,
         command: ControlCommand,
-        root: AccessibilityNodeInfo,
+        resolveRoot: (Int) -> AccessibilityResult<AccessibilityNodeInfo>,
         allowed: () -> Boolean,
     ): Int {
         val old = observation
         observation = null // Consume even a refused action; never replay an uncertain target.
-        var node: AccessibilityNodeInfo? = root
+        var node: AccessibilityNodeInfo? = null
         try {
             if (old == null ||
                 old.owner !== owner ||
                 old.token != command.observation ||
-                old.window != root.windowId ||
                 SystemClock.elapsedRealtime() - old.at !in 0 until 30000
             ) {
                 return 2
             }
+            val root =
+                when (val resolved = resolveRoot(old.window)) {
+                    is AccessibilityResult.Available -> resolved.value
+                    AccessibilityRefusal.EXCEPTION -> return 4
+                    is AccessibilityRefusal -> return 2
+                }
+            node = root
             return SemanticGuard.perform(resolve = {
-                if (!root.refresh() || root.isPassword) return 2
+                if (root.windowId != old.window || !root.refresh() || !root.isVisibleToUser || root.isPassword) return 2
                 val target = old.targets.getOrNull(command.values[0]) ?: return 2
                 for (index in target.path) {
                     val ancestor = node ?: return 2

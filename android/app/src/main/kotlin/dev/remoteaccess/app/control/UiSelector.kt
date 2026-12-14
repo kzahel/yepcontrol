@@ -3,10 +3,11 @@ package dev.remoteaccess.app.control
 import org.json.JSONObject
 
 internal object UiSelector {
+    private val strings = setOf("name", "text", "label", "viewId", "role")
+    val flags = setOf("clickable", "editable", "scrollable", "enabled", "checked", "selected", "focused", "focusable")
+
     fun parse(text: String): JSONObject {
         val selector = JSONObject(text)
-        val strings = setOf("name", "text", "label", "viewId", "role")
-        val flags = setOf("clickable", "editable", "scrollable", "enabled", "checked", "selected")
         val fields = selector.keys().asSequence().toSet()
         require(fields.any { it in strings || it in flags })
         require(fields.all { it in strings || it in flags || it == "match" })

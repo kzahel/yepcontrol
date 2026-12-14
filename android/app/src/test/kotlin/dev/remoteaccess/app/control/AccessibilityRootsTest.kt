@@ -1,0 +1,117 @@
+package dev.remoteaccess.app.control
+
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class AccessibilityRootsTest {
+    private data class Root(
+        val id: Int,
+        val visible: Boolean = true,
+    )
+
+    private val recycled = mutableListOf<Root>()
+
+    private fun resolver(active: Root?) = AccessibilityRoots({ active }, Root::visible, Root::id) { recycled.add(it) }
+
+    @Test
+    fun visibleActiveRootWinsWithoutLookingUpFallbackWindows() {
+        val active = Root(1)
+        assertEquals(AccessibilityResult.Available(active), resolver(active).select { error("Unexpected window lookup") })
+        assertEquals(emptyList(), recycled)
+    }
+
+    @Test
+    fun missingActiveRootFallsBackToHighestVisibleApplicationLayer() {
+        val invisible = Root(4, visible = false)
+        val preferred = Root(3)
+        val windows: List<AccessibilityRoots.Window<Root>> =
+            listOf(
+                AccessibilityRoots.Window(1, TYPE_APPLICATION, 1) { error("Lower layer root should stay unopened") },
+                AccessibilityRoots.Window(3, TYPE_APPLICATION, 3) { preferred },
+                AccessibilityRoots.Window(4, TYPE_APPLICATION, 4) { invisible },
+                AccessibilityRoots.Window(5, TYPE_APPLICATION, 5) { null },
+            )
+        assertEquals(AccessibilityResult.Available(preferred), resolver(null).select { windows })
+        assertEquals(listOf(invisible), recycled)
+    }
+
+    @Test
+    fun invisibleActiveRootIsRecycledAndFallbackSkipsNonApplicationWindows() {
+        val active = Root(1, visible = false)
+        val preferred = Root(2)
+        val windows: List<AccessibilityRoots.Window<Root>> =
+            listOf(TYPE_ACCESSIBILITY_OVERLAY, TYPE_SYSTEM, TYPE_INPUT_METHOD, TYPE_SPLIT_SCREEN_DIVIDER)
+                .mapIndexed { index, type ->
+                    AccessibilityRoots.Window<Root>(index + 3, type, 9) { error("Non-application root should stay unopened") }
+                } + AccessibilityRoots.Window(preferred.id, TYPE_APPLICATION, 2) { preferred }
+        assertEquals(AccessibilityResult.Available(preferred), resolver(active).select { windows })
+        assertEquals(listOf(active), recycled)
+    }
+
+    @Test
+    fun equalLayersChooseLowerWindowId() {
+        val preferred = Root(1)
+        assertEquals(
+            AccessibilityResult.Available(preferred),
+            resolver(null).select {
+                listOf(
+                    AccessibilityRoots.Window(2, TYPE_APPLICATION, 8) { Root(2) },
+                    AccessibilityRoots.Window(1, TYPE_APPLICATION, 8) { preferred },
+                )
+            },
+        )
+    }
+
+    @Test
+    fun actionResolvesOnlyTheObservedWindowEvenWhenAnotherRootIsActive() {
+        val observed = Root(2)
+        val active = Root(3)
+        val hiddenActive = Root(2, visible = false)
+        val windows: List<AccessibilityRoots.Window<Root>> =
+            listOf(
+                AccessibilityRoots.Window(3, TYPE_APPLICATION, 9) { error("Only the observed window may be opened") },
+                AccessibilityRoots.Window(2, TYPE_APPLICATION, 3) { observed },
+            )
+        for (root in listOf(null, active, hiddenActive)) {
+            assertEquals(AccessibilityResult.Available(observed), resolver(root).select(2) { windows })
+        }
+        assertEquals(listOf(active, hiddenActive), recycled)
+        assertEquals(AccessibilityResult.Available(observed), resolver(observed).select(2) { error("Use the matching active root") })
+    }
+
+    @Test
+    fun actionRefusesWhenCandidateRootBelongsToAnotherWindow() {
+        val other = Root(3)
+        assertEquals(
+            AccessibilityRefusal.NO_ACTIVE_WINDOW,
+            resolver(null).select(2) { listOf(AccessibilityRoots.Window(2, TYPE_APPLICATION, 3) { other }) },
+        )
+        assertEquals(listOf(other), recycled)
+    }
+
+    @Test
+    fun distinguishesAbsentAndInvisibleRootsWhenFallbackFails() {
+        val invisible = Root(1, visible = false)
+        val noRoots = listOf(AccessibilityRoots.Window<Root>(2, TYPE_APPLICATION, 3) { null })
+        assertEquals(AccessibilityRefusal.NO_ACTIVE_WINDOW, resolver(null).select { noRoots })
+        assertEquals(AccessibilityRefusal.ROOT_NOT_VISIBLE, resolver(invisible).select { noRoots })
+        assertEquals(
+            AccessibilityRefusal.ROOT_NOT_VISIBLE,
+            resolver(null).select { listOf(AccessibilityRoots.Window(1, TYPE_APPLICATION, 2) { invisible }) },
+        )
+        assertEquals(listOf(invisible, invisible), recycled)
+    }
+
+    @Test
+    fun recyclesOpenedRootWhenReadingVisibilityThrows() {
+        val root = Root(1)
+        val resolver = AccessibilityRoots({ root }, { error("Visibility failed") }, Root::id) { recycled.add(it) }
+        assertEquals(AccessibilityRefusal.EXCEPTION, resolver.select { emptyList() })
+        assertEquals(listOf(root), recycled)
+    }
+}

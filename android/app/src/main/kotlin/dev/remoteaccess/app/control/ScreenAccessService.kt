@@ -12,10 +12,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.graphics.scale
 import dev.remoteaccess.app.advanced.AdvancedControl
 import dev.remoteaccess.app.isTv
@@ -44,6 +46,30 @@ class ScreenAccessService : AccessibilityService() {
     private val unlock = PinUnlock(this, main)
     private val semantic = SemanticAccess()
 
+    @Suppress("DEPRECATION")
+    private val accessibilityRoots =
+        AccessibilityRoots(
+            activeRoot = { rootInActiveWindow },
+            isVisible = { it.isVisibleToUser },
+            windowId = { it.windowId },
+            recycle = { it.recycle() },
+        )
+
+    @Suppress("DEPRECATION")
+    private fun resolveRoot(expectedWindow: Int? = null): AccessibilityResult<AccessibilityNodeInfo> {
+        var candidates = emptyList<AccessibilityWindowInfo>()
+        return try {
+            accessibilityRoots.select(expectedWindow) {
+                candidates = windows
+                candidates.map { candidate ->
+                    AccessibilityRoots.Window(candidate.id, candidate.type, candidate.layer) { candidate.root }
+                }
+            }
+        } finally {
+            candidates.forEach { it.recycle() }
+        }
+    }
+
     internal val inputInFlight get() = gesture || touch.dispatching || advanced.dispatching
 
     internal fun settingsChanged() {
@@ -68,10 +94,20 @@ class ScreenAccessService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         semantic.clear()
         unlock.observeUnlocked()
-        val root = rootInActiveWindow
-        val next = root?.windowId ?: -1
-        @Suppress("DEPRECATION")
-        root?.recycle()
+        val next =
+            when (val resolved = resolveRoot()) {
+                is AccessibilityResult.Available -> {
+                    val root = resolved.value
+                    try {
+                        root.windowId
+                    } finally {
+                        @Suppress("DEPRECATION")
+                        root.recycle()
+                    }
+                }
+                AccessibilityRefusal.EXCEPTION -> window
+                is AccessibilityRefusal -> -1
+            }
         val display = getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val nextRotation = display?.rotation ?: -1
         if (next != window || nextRotation != rotation) {
@@ -153,14 +189,23 @@ class ScreenAccessService : AccessibilityService() {
         reply: (Int, ByteArray) -> Unit,
     ) {
         val inputRevision = LocalSettingsProtection.revision
+        val observation = command.op == 20 || command.op in 28..29
         val input = command.op in listOf(4, 5, 7, 8, 11, 13, 14, 20, 21, 22, 23, 28, 29, 30) || (command.op == 6 && command.values[0] == 3)
         val inputAllowed = {
             allowed() && (!input || (!LocalSettingsProtection.blocked && inputRevision == LocalSettingsProtection.revision))
         }
         main.post {
             fun result(code: Int) = reply(2, byteArrayOf(code.toByte()))
+
+            fun logObservationRefusal(refusal: AccessibilityRefusal) {
+                Log.w("YepControlA11y", refusal.diagnostic(query = command.op == 29))
+            }
+
             if (!allowed() || current !== this) return@post result(8)
-            if (!inputAllowed()) return@post result(4)
+            if (!inputAllowed()) {
+                if (observation) logObservationRefusal(AccessibilityRefusal.POLICY_BLOCKED)
+                return@post result(4)
+            }
             if (command.op !in listOf(1, 2, 3, 10, 17, 18, 20, 21, 22, 23, 28, 29)) semantic.clear()
             if (command.op == 2) return@post reply(1, state().toString().toByteArray())
             if (command.op == 9) {
@@ -207,26 +252,36 @@ class ScreenAccessService : AccessibilityService() {
             if (locked()) return@post result(3)
             if (command.op in 20..23 || command.op in 28..29) {
                 if (gesture || touch.active || advanced.active) return@post result(6)
-                val root = rootInActiveWindow ?: return@post result(4)
-                if (command.op == 20 || command.op in 28..29) {
+                if (observation) {
                     val code =
                         SemanticGuard.perform(
-                            resolve = { semantic.snapshot(owner, root, command.takeIf { it.op != 20 }) },
+                            resolve = {
+                                when (val resolved = resolveRoot()) {
+                                    is AccessibilityResult.Available -> {
+                                        semantic.snapshot(owner, resolved.value, command.takeIf { it.op != 20 })
+                                    }
+                                    is AccessibilityRefusal -> resolved
+                                }
+                            },
                             allowed = { inputAllowed() && current === this && !locked() },
                             onRefused = { semantic.clear(owner) },
-                            action = { payload ->
-                                if (payload == null) {
-                                    4
-                                } else {
-                                    reply(7, payload)
-                                    0
+                            action = { snapshot ->
+                                when (snapshot) {
+                                    is AccessibilityRefusal -> {
+                                        logObservationRefusal(snapshot)
+                                        4
+                                    }
+                                    is AccessibilityResult.Available -> {
+                                        reply(7, snapshot.value)
+                                        0
+                                    }
                                 }
                             },
                         )
                     if (code != 0) result(code)
                     return@post
                 }
-                val code = semantic.act(owner, command, root) { inputAllowed() && !locked() }
+                val code = semantic.act(owner, command, ::resolveRoot) { inputAllowed() && !locked() }
                 if (code == 0) invalidate()
                 return@post result(code)
             }

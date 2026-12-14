@@ -28,6 +28,22 @@ Android's media session routing and depend on the active app's support.
 Both routes use the existing session, local-settings and keyguard gates.
 `apps` and `launch PACKAGE` include Leanback launcher activities.
 
+### Navigating with the CLI
+
+Snapshots and query results report `focused` for the current input focus and
+`focusable` for nodes that can receive focus. Query with `{"focused":true}` or
+combine either boolean with other [selector fields](../cli-control.md#larger-snapshots-and-host-side-queries).
+Older hosts can omit both fields and refuse those selector keys with code 4.
+If Android or vendor Settings hides its tree, use `capture` where screen
+capture is permitted to see the current pane and focus.
+
+In Leanback two-pane Settings (`TwoPanelSettingsFragment`), calling
+`nodeClick` (`ACTION_CLICK`) on an unfocused row can activate the currently
+focused pane instead. Prefer `key up`, `key down`, `key left`, `key right`
+and `key center` to move focus and select. `key left` moves between panes.
+In a JSON-lines session, `{"id":"back","op":"navigation","action":"back"}`
+pops a pushed Settings level. The standalone CLI command is `back`.
+
 ### Pairing authority
 
 The TV creates a 32-symbol code with 160 bits of randomness. The app and

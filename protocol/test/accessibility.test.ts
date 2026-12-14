@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { parseSnapshot } from "../src/accessibility.js";
+import { parseSelector, parseSnapshot } from "../src/accessibility.js";
 import { decodeReply, encodeCommand } from "../src/control.js";
 
 const observation = "00112233445566778899aabbccddeeff";
@@ -120,4 +120,72 @@ it("validates complete, empty, ambiguous and bounded query projections", () => {
     { ...query, nodes: [{ ...nodes[0], enabled: "yes" }] },
   ])
     expect(() => parseSnapshot(bad)).toThrow();
+});
+
+it("decodes additive focus flags on basic and extended snapshots", () => {
+  const focused = { ...node, focused: true, focusable: false };
+  const focusable = {
+    ...node,
+    node: 1,
+    parent: 0,
+    focused: false,
+    focusable: true,
+  };
+  const basic = { ...snapshot, nodes: [focused, focusable] };
+  const query = {
+    ...basic,
+    scope: "query",
+    windowId: 7,
+    packageName: "com.example.fixture",
+    visitedNodes: 2,
+    limitReasons: [],
+    matches: [1],
+  };
+  for (const value of [snapshot, basic, query]) {
+    const payload = new TextEncoder().encode(JSON.stringify(value));
+    const record = new Uint8Array(12 + payload.length);
+    record.set([65, 82, 80, 49, 7, 0, 0, 0, 0, 0, 0, 1]);
+    record.set(payload, 12);
+    expect(decodeReply(record)).toEqual({
+      id: 1,
+      kind: "snapshot",
+      snapshot: value,
+    });
+  }
+  expect(
+    parseSnapshot({ ...snapshot, nodes: [{ ...node, focusable: true }] })
+      .nodes[0]?.focused,
+  ).toBeUndefined();
+  for (const flag of ["focused", "focusable"]) {
+    for (const invalid of ["true", 0, null, []]) {
+      expect(() =>
+        parseSnapshot({
+          ...query,
+          nodes: [focused, { ...focusable, [flag]: invalid }],
+        }),
+      ).toThrow("Invalid UI node");
+    }
+  }
+});
+
+it("encodes standalone and combined focus selectors on the existing query opcode", () => {
+  for (const selector of [
+    { focused: true },
+    { focusable: false },
+    { name: "Developer", enabled: true, focused: false, focusable: true },
+  ]) {
+    expect(parseSelector(selector)).toEqual(selector);
+    const record = encodeCommand(1, { op: "query", selector });
+    expect(record[4]).toBe(29);
+    expect(JSON.parse(new TextDecoder().decode(record.subarray(28)))).toEqual(
+      selector,
+    );
+  }
+  for (const flag of ["focused", "focusable"]) {
+    for (const invalid of ["false", 1, null, []]) {
+      expect(() =>
+        parseSelector({ name: "Developer", [flag]: invalid }),
+      ).toThrow("Invalid UI selector");
+    }
+  }
 });

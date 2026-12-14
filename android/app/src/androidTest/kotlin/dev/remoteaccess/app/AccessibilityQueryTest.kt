@@ -8,6 +8,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import dev.remoteaccess.app.control.AccessibilityResult
 import dev.remoteaccess.app.control.SemanticAccess
 import dev.remoteaccess.protocol.ControlCommand
 import org.json.JSONObject
@@ -15,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -44,7 +46,8 @@ class AccessibilityQueryTest {
                     val root = instrumentation.uiAutomation.rootInActiveWindow
                     if (root != null) {
                         if (root.packageName?.toString() == "com.yepcontrol.app.test") {
-                            result = JSONObject(String(assertNotNull(probe.snapshot(owner, root, request))))
+                            val snapshot = assertIs<AccessibilityResult.Available<ByteArray>>(probe.snapshot(owner, root, request))
+                            result = JSONObject(String(snapshot.value))
                         } else {
                             root.recycle()
                         }
@@ -73,7 +76,7 @@ class AccessibilityQueryTest {
                     probe.act(
                         actor,
                         ControlCommand(2, 21, listOf(node), observation = snapshot.getString("observation")),
-                        assertNotNull(instrumentation.uiAutomation.rootInActiveWindow),
+                        { AccessibilityResult.Available(assertNotNull(instrumentation.uiAutomation.rootInActiveWindow)) },
                     ) { allowed }
             }
             return result

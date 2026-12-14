@@ -93,8 +93,11 @@ in `YEPCONTROL_HOME` or `~/.config/yepcontrol`, independently of browser storage
 Agents should use `session --stdio` to retain the encrypted connection. It emits
 one JSON ready record, then accepts one JSON request per line, for example
 `{"id":"s1","op":"status"}` or `{"id":"s2","op":"capture"}`. Each response
-contains the caller's id, `ok`, and a reply or error. JPEG bytes are base64.
-Ordinary requests execute sequentially and uncertain commands are never replayed.
+contains the caller's ID and `ok`. A host refusal for `snapshot` or `query`
+returns `ok: false` with a `reply` containing the native request `id`,
+`kind: "result"`, numeric `code` and human-readable `message`. Local errors
+use top-level `error` and `errorCode`. JPEG bytes are base64. Ordinary
+requests execute sequentially and uncertain commands are never replayed.
 Media receive and Stop can complete while an ordinary reply is pending.
 A disconnected session must be reopened and observed before further input.
 
@@ -172,8 +175,10 @@ findings after fixing blocked-output shutdown and structured fatal errors.
 
 ### Accessibility observation and actions
 
-`snapshot` returns a bounded active-window tree (128 visited nodes, depth 20,
-256-character labels) with password values redacted. In a persistent JSON-lines
+`snapshot` returns a bounded window tree (128 visited nodes, depth 20,
+256-character labels) with password values redacted. If the active root is
+missing or invisible, the host uses the visible application window with the
+highest Android layer. Ties go to the lower window ID. In a persistent JSON-lines
 session, send `{"id":"ui","op":"snapshot"}` and select a returned node by its
 text/role/actions. Then send `nodeClick`, `nodeScroll` (direction `forward` or
 `backward`) or `nodeText` with the returned `observation` token and numeric `node`.
@@ -221,9 +226,18 @@ Selectors combine supplied fields with AND: `name` matches text **or** content
 label; `text`, `label`, `viewId` and `role` match their native values. Role is the
 Android class name, not an inferred widget type. String matching is case-sensitive
 and exact by default; `match: "contains"` enables literal substring matching.
-`clickable`, `editable`, `scrollable`, `enabled`, `checked` and `selected` accept
-booleans. No regex or application-specific schema is evaluated. Selectors require
-at least one condition and bound strings to 256 UTF-16 characters.
+`clickable`, `editable`, `scrollable`, `enabled`, `checked`, `selected`,
+`focused` and `focusable` accept booleans. Use `{"focused":true}` to find the
+current input focus. `focusable` indicates that a node can receive focus.
+Selectors require at least one condition and bound strings to 256 UTF-16
+characters.
+
+Older hosts can omit `focused` and `focusable` from their replies. A host that
+advertises `a11yQuery: 1` but predates these selectors can refuse them with
+`reply.code: 4`. The session stays open for a snapshot or a query using the
+older filters. If Android or vendor Settings hides its accessibility tree,
+use `capture` when screen capture is permitted, then navigate with the
+advertised D-pad `key` operations. See [Android TV navigation](distribution/android-tv.md#navigating-with-the-cli).
 
 | Option | Extended snapshot default | Query default | Bounds |
 | --- | --- | --- | --- |
@@ -236,9 +250,9 @@ An extended reply remains `kind: "snapshot"`. It adds `scope` (`window` or
 `query`), `windowId`, `packageName`, `visitedNodes` and `limitReasons`. Query
 `matches` contains IDs of matching nodes; `nodes` contains those nodes and their
 ancestor chains with compact observation-bound IDs. A zero-match reply retains
-root context. It is a search of the visible, non-password active-window tree,
-not a filter of the initial 128-node prefix. Hidden/offscreen content and
-password descendants are outside that searchable surface.
+root context. The host searches the visible, non-password tree in the selected
+window up to the query's own limits. Hidden or offscreen content and password
+descendants are outside that searchable surface.
 
 `truncated: false` means this search completed within its declared surface.
 `truncated: true` reports `nodes`, `depth`, `time`, `matches`, `bytes`, `lookups`
@@ -248,13 +262,14 @@ the host bounds node/child work and traversal depth even on unusual providers.
 A single Android node retrieval may outlast the time budget. All matches are
 observed counts; the host does not invent a total when traversal is incomplete.
 
-Nodes also expose `enabled`, `checked`, `selected`, `checkable` and bounded
-`stateDescription`. Password text, labels and state descriptions are redacted,
-and password descendants are not traversed. Name-only queries preserve clickable
-ancestors for controls whose label is a separate child. Resolve distinct action
-targets, not merely the number of matching labels. Take a fresh observation after
-any refusal; token consumption, expiry, full-value signatures, target identity,
-protected Settings, keyguard and final authority checks remain in force. No
+Nodes also expose `enabled`, `checked`, `selected`, `checkable`, `focused`,
+`focusable` and bounded `stateDescription`. Password text, labels and state
+descriptions are redacted, and password descendants are not traversed. Name-only
+queries preserve clickable ancestors for controls whose label is a separate
+child. Identify the distinct action targets for the matching labels. Take a
+fresh observation after any refusal. Token consumption, expiry, full-value
+signatures, target identity, protected Settings, keyguard and final authority
+checks remain in force. No
 query implicitly clicks, scrolls, types, grants access or retries an action.
 
 ### Accessibility protocol qualification — 2026-10-30

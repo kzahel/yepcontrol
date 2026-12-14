@@ -1,4 +1,4 @@
-/** Bounded, redacted active-window observations. References live only in one session. */
+/** Bounded, redacted window observations. References live only in one session. */
 export const MAX_UI_NODES = 4096;
 export type UiLimits = {
   maxNodes?: number;
@@ -18,6 +18,8 @@ export type UiSelector = {
   enabled?: boolean;
   checked?: boolean;
   selected?: boolean;
+  focused?: boolean;
+  focusable?: boolean;
 };
 export function observationLimits(limits: UiLimits, query = false) {
   if (
@@ -54,6 +56,8 @@ export function parseSelector(value: unknown): UiSelector {
     "enabled",
     "checked",
     "selected",
+    "focused",
+    "focusable",
   ];
   if (
     !Object.keys(selector).some((key) =>
@@ -94,6 +98,8 @@ export type UiNode = {
   enabled?: boolean;
   checked?: boolean;
   selected?: boolean;
+  focused?: boolean;
+  focusable?: boolean;
   checkable?: boolean;
   stateDescription?: string;
 };
@@ -181,9 +187,14 @@ export function parseSnapshot(value: unknown): UiSnapshot {
       [n.clickable, n.editable, n.scrollable, n.password].some(
         (v) => typeof v !== "boolean",
       ) ||
-      [n.enabled, n.checked, n.selected, n.checkable].some(
-        (v) => v !== undefined && typeof v !== "boolean",
-      ) ||
+      [
+        n.enabled,
+        n.checked,
+        n.selected,
+        n.checkable,
+        n.focused,
+        n.focusable,
+      ].some((v) => v !== undefined && typeof v !== "boolean") ||
       (n.stateDescription !== undefined &&
         (typeof n.stateDescription !== "string" ||
           n.stateDescription.length > 256)) ||

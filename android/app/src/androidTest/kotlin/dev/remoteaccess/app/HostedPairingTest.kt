@@ -18,6 +18,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiScrollable
 import androidx.test.uiautomator.UiSelector
 import androidx.test.uiautomator.Until
+import dev.remoteaccess.app.control.AccessibilityResult
 import dev.remoteaccess.app.media.MediaController
 import org.json.JSONObject
 import org.junit.Rule
@@ -26,6 +27,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -613,8 +615,11 @@ class HostedPairingTest {
                         val probe =
                             dev.remoteaccess.app.control
                                 .SemanticAccess()
-                        val payload = assertNotNull(probe.snapshot(probeOwner, assertNotNull(service.rootInActiveWindow)))
-                        val snapshot = JSONObject(String(payload))
+                        val payload =
+                            assertIs<AccessibilityResult.Available<ByteArray>>(
+                                probe.snapshot(probeOwner, assertNotNull(service.rootInActiveWindow)),
+                            )
+                        val snapshot = JSONObject(String(payload.value))
                         val nodes = snapshot.getJSONArray("nodes")
                         val editable = task.optBoolean("editable", true)
                         val target =
@@ -640,7 +645,7 @@ class HostedPairingTest {
                             assertNotNull(semanticProbe).act(
                                 probeOwner,
                                 assertNotNull(probeCommand),
-                                assertNotNull(service.rootInActiveWindow),
+                                { AccessibilityResult.Available(assertNotNull(service.rootInActiveWindow)) },
                                 { true },
                             )
                         assertEquals(task.getInt("expected"), code)
