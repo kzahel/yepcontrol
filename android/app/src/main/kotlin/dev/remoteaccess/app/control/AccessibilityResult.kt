@@ -11,6 +11,7 @@ internal enum class AccessibilityRefusal(
 ) : AccessibilityResult<Nothing> {
     NO_ACTIVE_WINDOW("no_active_window"),
     ROOT_NOT_VISIBLE("root_not_visible"),
+    WINDOW_CHANGED("window_changed"),
     EMPTY_TREE("empty_tree"),
     PAYLOAD_TOO_LARGE("payload_too_large"),
     POLICY_BLOCKED("policy_blocked"),

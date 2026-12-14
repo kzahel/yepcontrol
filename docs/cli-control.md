@@ -93,11 +93,12 @@ in `YEPCONTROL_HOME` or `~/.config/yepcontrol`, independently of browser storage
 Agents should use `session --stdio` to retain the encrypted connection. It emits
 one JSON ready record, then accepts one JSON request per line, for example
 `{"id":"s1","op":"status"}` or `{"id":"s2","op":"capture"}`. Each response
-contains the caller's ID and `ok`. A host refusal for `snapshot` or `query`
-returns `ok: false` with a `reply` containing the native request `id`,
-`kind: "result"`, numeric `code` and human-readable `message`. Local errors
-use top-level `error` and `errorCode`. JPEG bytes are base64. Ordinary
-requests execute sequentially and uncertain commands are never replayed.
+contains the caller's ID and `ok`. A host refusal returns `ok: false` with a
+`reply` containing the native request `id`, `kind: "result"`, numeric `code`
+and human-readable `message`. TCP ADB and media operations can also report
+failures in their own reply formats. Local errors use top-level `error` and
+`errorCode`. JPEG bytes are base64. Ordinary requests execute sequentially
+and uncertain commands are never replayed.
 Media receive and Stop can complete while an ordinary reply is pending.
 A disconnected session must be reopened and observed before further input.
 
@@ -178,18 +179,21 @@ findings after fixing blocked-output shutdown and structured fatal errors.
 `snapshot` returns a bounded window tree (128 visited nodes, depth 20,
 256-character labels) with password values redacted. If the active root is
 missing or invisible, the host uses the visible application window with the
-highest Android layer. Ties go to the lower window ID. In a persistent JSON-lines
-session, send `{"id":"ui","op":"snapshot"}` and select a returned node by its
-text/role/actions. Then send `nodeClick`, `nodeScroll` (direction `forward` or
-`backward`) or `nodeText` with the returned `observation` token and numeric `node`.
+highest Android layer. Ties favor the focused window, then the lower window ID.
+In a persistent JSON-lines session, send `{"id":"ui","op":"snapshot"}` and
+select a returned node by its text, role or actions. Then send `nodeClick`,
+`nodeScroll` (direction `forward` or `backward`) or `nodeText` with the returned
+`observation` token and numeric `node`.
 For example: `{"id":"click","op":"nodeClick","observation":"...","node":7}`.
 A single-command snapshot is useful for observation, but its references cannot be
 used in another process/session. Use `session --stdio` for observation plus action.
 
 References expire after 30 seconds, are consumed on an attempted action, and are
 invalidated by accessibility content/window events, other remote input, local
-settings changes and disconnect. The phone resolves the original path and checks
-node identity, signature, visibility, enabled state and supported action before
+settings changes and disconnect. Node actions require the observed window to
+remain active or, when no active root is visible, to remain the top visible
+application window. The phone resolves the original path and checks node
+identity, signature, visibility, enabled state and supported action before
 acting. Obtain another snapshot after any refusal; there is no automatic retry.
 Password nodes and their descendants are not actionable. Pairing, grant and PIN
 pages remain phone-local and cannot be observed or controlled. General Settings

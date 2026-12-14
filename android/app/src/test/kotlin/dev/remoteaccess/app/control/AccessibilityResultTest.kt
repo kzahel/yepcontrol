@@ -18,6 +18,7 @@ class AccessibilityResultTest {
             mapOf(
                 AccessibilityRefusal.NO_ACTIVE_WINDOW to "no_active_window",
                 AccessibilityRefusal.ROOT_NOT_VISIBLE to "root_not_visible",
+                AccessibilityRefusal.WINDOW_CHANGED to "window_changed",
                 AccessibilityRefusal.EMPTY_TREE to "empty_tree",
                 AccessibilityRefusal.PAYLOAD_TOO_LARGE to "payload_too_large",
                 AccessibilityRefusal.POLICY_BLOCKED to "policy_blocked",

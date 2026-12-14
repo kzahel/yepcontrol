@@ -62,7 +62,7 @@ class ScreenAccessService : AccessibilityService() {
             accessibilityRoots.select(expectedWindow) {
                 candidates = windows
                 candidates.map { candidate ->
-                    AccessibilityRoots.Window(candidate.id, candidate.type, candidate.layer) { candidate.root }
+                    AccessibilityRoots.Window(candidate.id, candidate.type, candidate.layer, candidate.isFocused) { candidate.root }
                 }
             }
         } finally {
