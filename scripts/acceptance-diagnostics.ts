@@ -14,6 +14,27 @@ export function nativeFailure(message: string, output: string): Error {
   );
 }
 
+// Static package/resource names show which screen or system dialog was present.
+// Text, descriptions and every other attribute stay in the private hierarchy.
+export function uiIdentifiers(hierarchy: string): {
+  packages: string[];
+  ids: string[];
+} {
+  const values = (pattern: RegExp) =>
+    [
+      ...new Set(
+        [...hierarchy.matchAll(pattern)].flatMap((match) => match[1] ?? []),
+      ),
+    ].sort();
+  return {
+    packages: values(/ package="([A-Za-z0-9_.]+)"/g),
+    ids: values(/ resource-id="([A-Za-z0-9_.]+:id\/[A-Za-z0-9_]+)"/g).slice(
+      0,
+      80,
+    ),
+  };
+}
+
 // A corrupted/unexpected fixture file must never turn into a public log leak.
 export function safeFixtureDiagnostics(
   raw: string,

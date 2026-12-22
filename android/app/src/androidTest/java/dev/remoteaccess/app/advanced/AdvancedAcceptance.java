@@ -9,6 +9,7 @@ import android.provider.Settings;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.uiautomator.*;
+import dev.remoteaccess.app.DrawerSettlingKt;
 import dev.remoteaccess.app.MainActivity;
 import java.io.File;
 import java.nio.file.Files;
@@ -128,10 +129,12 @@ public class AdvancedAcceptance {
         device.wait(Until.findObject(By.res(context.getPackageName(), "navigation_menu")), 15000);
     assertNotNull("Main navigation did not load", menu);
     menu.click();
+    DrawerSettlingKt.awaitDrawer(true);
     UiObject2 settings =
         device.wait(Until.findObject(By.res(context.getPackageName(), "open_settings")), 10000);
     assertNotNull("Settings navigation missing", settings);
     settings.click();
+    DrawerSettlingKt.awaitDrawer(false);
     assertNotNull(
         "Settings body did not load",
         device.wait(Until.findObject(By.res(context.getPackageName(), "screen_access")), 30000));

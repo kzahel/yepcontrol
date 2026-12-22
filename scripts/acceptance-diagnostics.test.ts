@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   nativeFailure,
   safeFixtureDiagnostics,
+  uiIdentifiers,
 } from "./acceptance-diagnostics.js";
 
 const valid = {
@@ -54,6 +55,16 @@ describe("private fixture diagnostics in public CI", () => {
     }
     for (const raw of ["not JSON", "null", "[]"])
       expect(safeFixtureDiagnostics(raw)).toBeUndefined();
+  });
+  it("names only packages and resources from a failed screen", () => {
+    const result = uiIdentifiers(
+      `<hierarchy><node text="never-log 314159 package=&quot;never.log&quot;" resource-id="com.yepcontrol.app:id/open_home" package="com.yepcontrol.app" content-desc="never-log">
+<node text="" resource-id="android:id/aerr_wait" package="android" /><node resource-id="never log this" package="com.yepcontrol.app" /></node></hierarchy>`,
+    );
+    expect(result).toEqual({
+      packages: ["android", "com.yepcontrol.app"],
+      ids: ["android:id/aerr_wait", "com.yepcontrol.app:id/open_home"],
+    });
   });
   it("keeps only application stack locations from a native failure", () => {
     const error = nativeFailure(

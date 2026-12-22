@@ -61,7 +61,9 @@ class SensorPermissionUiTest {
             ),
         )
         click("navigation_menu")
+        awaitDrawer(open = true)
         click("open_settings")
+        awaitDrawer(open = false)
         val original = AtomicReference<Activity>()
         instrumentation.runOnMainSync {
             original.set(

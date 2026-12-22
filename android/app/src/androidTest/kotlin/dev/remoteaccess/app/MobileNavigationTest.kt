@@ -71,11 +71,17 @@ class MobileNavigationTest {
         assertTrue(device.wait(Until.hasObject(By.res("${context.packageName}:id/host_status")), 10000))
     }
 
+    private fun openFromDrawer(id: String) {
+        click("navigation_menu")
+        awaitDrawer(open = true)
+        click(id)
+        awaitDrawer(open = false)
+    }
+
     private fun settings() {
         // The destination title changes before the previous drawer-close animation completes.
         assertTrue(device.wait(Until.gone(By.res("${context.packageName}:id/open_settings")), 10000))
-        click("navigation_menu")
-        click("open_settings")
+        openFromDrawer("open_settings")
         title("Settings")
     }
 
@@ -223,8 +229,7 @@ class MobileNavigationTest {
             device.pressBack()
             title("This phone")
             assertTrue(device.wait(Until.gone(By.res("${context.packageName}:id/open_settings")), 10000))
-            click("navigation_menu")
-            click("open_devices")
+            openFromDrawer("open_devices")
             title("Allowed browsers")
             settings()
             shot("light-settings")
@@ -248,7 +253,9 @@ class MobileNavigationTest {
             shot("dark-settings")
             click("navigation_menu")
             shot("dark-drawer")
+            awaitDrawer(open = true)
             click("open_home")
+            awaitDrawer(open = false)
             title("This phone")
             shot("dark-home")
             // Restarting the task must retain the preference and native dialog styling.
@@ -264,8 +271,7 @@ class MobileNavigationTest {
             shot("dark-add-device")
             device.pressBack()
             title("This phone")
-            click("navigation_menu")
-            click("open_devices")
+            openFromDrawer("open_devices")
             click("pair_device")
             title("Give control")
             device.pressBack()
@@ -290,10 +296,13 @@ class MobileNavigationTest {
             device.pressBack()
             title("Settings")
             device.setOrientationNatural()
-            click("navigation_menu")
-            click("open_activity")
+            openFromDrawer("open_activity")
             title("Activity")
             shot("activity")
+        } catch (error: Throwable) {
+            runCatching { device.takeScreenshot(File(context.filesDir, "ui-navigation-failure.png")) }
+            runCatching { device.dumpWindowHierarchy(File(context.filesDir, "navigation-failure.xml")) }
+            throw error
         } finally {
             Appearance.save(context, previousChoice)
             val mode =

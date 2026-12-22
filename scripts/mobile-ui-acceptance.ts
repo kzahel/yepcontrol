@@ -15,6 +15,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { uiIdentifiers } from "./acceptance-diagnostics.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const state = path.join(root, ".local/mobile-ui-proof");
@@ -57,7 +58,8 @@ await mkdir(env.ANDROID_AVD_HOME, { recursive: true, mode: 0o700 });
 await mkdir(env.ANDROID_EMULATOR_HOME, { recursive: true, mode: 0o700 });
 await rm(path.join(state, "result.json"), { force: true });
 for (const file of await readdir(state)) {
-  if (/^ui-[a-z-]+\.png$/.test(file)) await rm(path.join(state, file));
+  if (/^(?:ui-[a-z-]+\.png|[a-z-]+-failure\.xml)$/.test(file))
+    await rm(path.join(state, file));
 }
 // Snapshot validated inputs before boot, so another build cannot replace this run's APKs.
 const apkInputs = path.join(state, "apks");
@@ -165,13 +167,32 @@ try {
     for (const file of adb("shell", "run-as", app, "ls", "files").split(
       /\s+/,
     )) {
-      if (!/^ui-[a-z-]+\.png$/.test(file)) continue;
-      const png = execFileSync(
+      if (!/^(?:ui-[a-z-]+\.png|[a-z-]+-failure\.xml)$/.test(file)) continue;
+      const data = execFileSync(
         adbPath,
         ["-s", serial, "exec-out", "run-as", app, "cat", `files/${file}`],
         { timeout: 20000, maxBuffer: 8 * 1024 * 1024 },
       );
-      await writeFile(path.join(state, file), png, { mode: 0o600 });
+      await writeFile(path.join(state, file), data, { mode: 0o600 });
+      if (file.endsWith(".xml"))
+        console.log(
+          `Native UI identifiers (${file}): ${JSON.stringify(uiIdentifiers(data.toString("utf8")))}`,
+        );
+    }
+    if (!/OK \(6 tests\)/.test(result)) {
+      try {
+        const anr = adb("shell", "dumpsys", "activity", "lastanr");
+        console.log(
+          `Native conditions: ${JSON.stringify({
+            hostLoad: os.loadavg().map((value) => Number(value.toFixed(1))),
+            hostCpus: os.cpus().length,
+            hostFreeMiB: Math.round(os.freemem() / 1048576),
+            anr: [...anr.matchAll(/ANR in ([A-Za-z0-9_.]+)/g)].map(
+              (match) => match[1],
+            ),
+          })}`,
+        );
+      } catch {}
     }
     assert.match(
       result,

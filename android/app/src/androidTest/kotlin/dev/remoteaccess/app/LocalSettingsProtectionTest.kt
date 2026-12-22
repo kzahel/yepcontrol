@@ -221,10 +221,14 @@ class LocalSettingsProtectionTest {
             .putFloat(1600f)
             .array()
 
-    private fun settings() {
+    private fun openFromDrawer(id: String) {
         click("navigation_menu")
-        click("open_settings")
+        awaitDrawer(open = true)
+        click(id)
+        awaitDrawer(open = false)
     }
+
+    private fun settings() = openFromDrawer("open_settings")
 
     @Test fun securitySettingsRequireLocalInput() {
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim(), "Owned emulator only")
@@ -242,8 +246,7 @@ class LocalSettingsProtectionTest {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         try {
-            click("navigation_menu")
-            click("open_devices")
+            openFromDrawer("open_devices")
             withView(By.descStartsWith("Security fixture. ")) { it.click() }
             view(selector("unlock_settings"))
             assertFalse(status().getBoolean("localSettings"))
@@ -424,7 +427,8 @@ class LocalSettingsProtectionTest {
             result(0, command(6, byteArrayOf(2))) // Remote Home remains an escape route.
             waitFor { !LocalSettingsProtection.blocked }
         } catch (error: Throwable) {
-            device.takeScreenshot(File(context.filesDir, "ui-local-settings-failure.png"))
+            runCatching { device.takeScreenshot(File(context.filesDir, "ui-local-settings-failure.png")) }
+            runCatching { device.dumpWindowHierarchy(File(context.filesDir, "local-settings-failure.xml")) }
             throw error
         } finally {
             owner.close()
