@@ -61,6 +61,7 @@ jobs:
       - run: pnpm test
       - run: python3 -m unittest discover -s scripts -p 'test_android_publishing.py'
       - run: python3 -m unittest discover -s scripts -p 'test_relay_release.py'
+      - run: python3 -m unittest discover -s scripts -p 'test_owned_emulator.py'
       - run: pnpm build:android
       - run: npm --prefix spike ci --ignore-scripts
       - run: pnpm test:spike

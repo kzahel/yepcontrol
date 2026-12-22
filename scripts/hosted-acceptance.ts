@@ -887,7 +887,25 @@ try {
       new Promise((resolve) => emulator?.once("exit", resolve)),
       delay(10000),
     ]);
-    if (emulator.exitCode === null) emulator.kill("SIGKILL");
+    if (emulator.exitCode === null && emulator.signalCode === null) {
+      const exited = new Promise((resolve) => emulator?.once("exit", resolve));
+      emulator.kill("SIGKILL");
+      await exited;
+    }
+    // The workflow retries at once on this selector, but the shared adb server
+    // lists the departed emulator until it notices the closed transport.
+    try {
+      await until(
+        () =>
+          !execFileSync(adbPath, ["devices"], {
+            encoding: "utf8",
+            timeout: 10000,
+          }).includes(`${serial}\t`),
+        30000,
+      );
+    } catch {
+      console.error("Owned emulator exited but adb still lists its selector");
+    }
   }
   for (const handle of logs) await cleanup("native log", () => handle.close());
   await cleanup("emulator log", () => log?.close());

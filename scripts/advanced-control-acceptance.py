@@ -12,6 +12,8 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
+from owned_emulator import occupied, selector_listed, wait_released
+
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".local/advanced-control/emulator"
 SDK = Path(os.environ.get("ANDROID_HOME", Path.home() / "Android/Sdk"))
@@ -44,7 +46,13 @@ def wait(label, predicate, seconds=150):
 
 
 def test(method):
-    value = adb("shell", "am", "instrument", "-w", "-r", "-e", "class", "dev.remoteaccess.app.advanced.AdvancedAcceptance#" + method, APP + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=300)
+    try:
+        value = adb("shell", "am", "instrument", "-w", "-r", "-e", "class", "dev.remoteaccess.app.advanced.AdvancedAcceptance#" + method, APP + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=300)
+    except subprocess.CalledProcessError as failure:
+        # adb itself failed, not the test. Distinguish a dead emulator from a lost transport.
+        (STATE / (method + ".txt")).write_text(failure.output or "")
+        print("Native transport failure: " + json.dumps({"adbExit": failure.returncode, "emulatorExit": emulator.poll(), "selectorListed": selector_listed(ADB, SERIAL)}), flush=True)
+        raise
     (STATE / (method + ".txt")).write_text(value)
     if "OK (1 test)" not in value:
         # Only static failure metadata leaves the private evidence directory.
@@ -136,10 +144,7 @@ def process_death():
                 except subprocess.TimeoutExpired: running.kill(); running.wait()
 
 
-assert f"{SERIAL}\t" not in subprocess.check_output([ADB, "devices"], text=True), "Refusing occupied emulator selector"
-for port in [PORT, PORT + 1]:
-    with socket.socket() as port_probe:
-        port_probe.bind(("127.0.0.1", port))
+assert not occupied(ADB, PORT), "Refusing occupied emulator selector"
 for stale in ["result.json", "setupOnPhone.txt", "pairingPrimitive.txt", "failure-ui.xml", "staleStartCannotPublishReadiness.txt"]:
     (STATE / stale).unlink(missing_ok=True)
 abi = "arm64-v8a" if platform.machine() == "arm64" else "x86_64"
@@ -202,3 +207,7 @@ with (STATE / "emulator.log").open("w") as log:
         except Exception: emulator.terminate()
         try: emulator.wait(timeout=15)
         except subprocess.TimeoutExpired: emulator.kill(); emulator.wait()
+        # The workflow retries at once on this selector, but the shared adb server
+        # lists the departed emulator until it notices the closed transport.
+        if not wait_released(ADB, PORT):
+            print("Owned emulator exited but its selector is still occupied", flush=True)
